@@ -5,6 +5,10 @@ workshop catalogue with live seat counts, authenticated booking with hard
 capacity limits, real payment-gateway integration with server-side verification,
 and an admin dashboard for registrations, enquiries and workshop management.
 
+Personal data is encrypted with RSA and elliptic-curve cryptography written from
+scratch for this project, integrity-checked with HMAC, and protected by two-step
+login. See **[Security](#security)**.
+
 Built with Node.js, Express 5, EJS and SQLite. No build step, no bundler.
 
 ---
@@ -18,22 +22,27 @@ npm start
 
 Open <http://localhost:3000>.
 
-That's the whole setup. **No API keys, no database server, no internet
-connection are required** — the app ships with a built-in payment gateway and
-writes emails to disk when no SMTP server is configured.
+No API keys and no database server are required. The app ships with a built-in
+payment gateway. On first start it creates `keys/master.json` and prints the
+administrator password **once**, in the terminal.
+
+> **Back up `keys/master.json`.** Without it the database cannot be decrypted.
 
 Optional, but recommended before a demo:
 
 ```bash
-npm run seed      # loads demo customers, bookings and enquiries
+npm run seed      # loads demo customers, bookings, reviews and enquiries
 ```
 
 ### Accounts
 
 | Role | Email | Password |
 |---|---|---|
-| Administrator | `admin@workshops.com` | `admin123` |
+| Administrator | `admin@workshops.com` | printed on first start, or set `ADMIN_PASSWORD` in `.env` before it |
 | Customer | register your own, or `rafiq@northwind.test` after `npm run seed` | `demo1234` |
+
+The first login of every account shows a QR code. Scan it with an authenticator
+app, such as Google Authenticator, and type the 6-digit code.
 
 ### Scripts
 
@@ -42,10 +51,15 @@ npm run seed      # loads demo customers, bookings and enquiries
 | `npm start` | Runs the server |
 | `npm run dev` | Runs with auto-reload on file changes |
 | `npm run seed` | Loads realistic demo data |
-| `npm run reset-db` | Wipes and rebuilds the database |
-| `npm test` | Runs both suites (182 checks, no network needed) |
-| `npm run smoke` | End-to-end journey tests (114 checks) |
+| `npm run reset-db` | Wipes and rebuilds the database; keeps the master key |
+| `npm run reset-2fa -- <email>` | Lets an account set up two-step login again |
+| `npm run rotate-master` | Replaces the master key (stop the server first) |
+| `npm run leak` | Prints the raw database, as a thief would see it |
+| `npm run tamper` | Edits a booking in the database to show that the app notices |
+| `npm test` | Runs all three suites, no network needed |
+| `npm run test:crypto` | Algorithms against published test vectors (31 checks) |
 | `npm run test:gateways` | Gateway adapter tests (68 checks) |
+| `npm run smoke` | End-to-end journeys and attacks (163 checks) |
 
 ---
 
@@ -56,18 +70,97 @@ npm run seed      # loads demo customers, bookings and enquiries
 | 1 | EOI form (name, company, email, phone, workshop) | `GET/POST /eoi` → `views/eoi.ejs` |
 | 2 | Automated acknowledgment after EOI | `services/mailer.js` → `eoiAcknowledgment()` |
 | 3 | Listing with dates, seats remaining, price | `GET /workshops` → `views/workshops.ejs` |
-| 4 | Mandatory login before booking | `requireLogin` middleware in `server.js` |
+| 4 | Mandatory login before booking | `requirePermission()` in `services/permissions.js` |
 | 5 | Booking flow: date → attendee details → payment | `/workshops/:id` → `/book/:id` → `/booking/:id/pay` |
-| 6 | Capacity limit, booking blocked when full | `reserveSeat()` in `server.js` |
+| 6 | Capacity limit, booking blocked when full | `reserveSeat()` in `services/bookings.js` |
 | 7 | Payment status tracked per booking | `bookings.payment_status` + `payment_events` |
 | 8 | Confirmation page + email | `/booking/:id/confirmation`, `bookingConfirmation()` |
 | 9 | Admin dashboard with filters | `/admin/dashboard` |
 | 10 | Admin workshop create / edit / cancel | `/admin/workshops/*` |
 | 11 | Responsive, professional design | `public/css/style.css`, `docs/DESIGN.md` |
 
-Beyond the brief: password reset, remember-me, login throttling, printable
+Beyond the brief: workshop reviews, password reset, login throttling, printable
 receipts, CSV exports, a payment audit trail, refunds, an enquiry pipeline, and
 seat-hold expiry.
+
+---
+
+## Security
+
+### Course requirements (CSE447)
+
+| Requirement | Where it lives |
+|---|---|
+| Login and registration | `routes/auth.js` |
+| User information encrypted before storage, decrypted on use | `services/vault.js`, table `users` (RSA) |
+| Passwords hashed and salted | `services/passwords.js`: PBKDF2-HMAC-SHA256, 600,000 rounds, 16-byte salt |
+| Two-step authentication | `crypto-core/totp.js`, `services/accounts.js` |
+| Key generation, distribution, storage, rotation | `services/keys.js`, `/admin/security` |
+| Create, view and edit posts, all encrypted | Reviews and enquiries: `routes/account.js` (ECC) |
+| View and update profile, encrypted | `/account` |
+| MAC integrity check on stored data | HMAC-SHA256 tag on every row: `services/vault.js` |
+| Only asymmetric encryption | RSA and EC-ElGamal; there is no symmetric cipher in the project |
+| Two asymmetric algorithms for different parts | RSA: identities and key wrapping. ECC: bookings, payments, posts, sessions |
+| Role-based access control | `services/permissions.js` |
+| Secure sessions | `services/sessions.js` |
+| Algorithms written from scratch | `crypto-core/`; a test fails if a crypto library is imported |
+
+### How data is stored
+
+| Data | Protection |
+|---|---|
+| Names, emails, phones, companies, authenticator secrets | RSA-2048 with OAEP padding |
+| Bookings, payment details, enquiries, reviews, session details, admin log | EC-ElGamal on curve P-256 |
+| Passwords | PBKDF2, one way |
+| Session and reset tokens | Only an HMAC of the token is stored |
+| Secret halves of the working keys | RSA, under the master key in `keys/master.json` |
+| Every row above | HMAC-SHA256 tag over all columns, the table name and the row id |
+
+The tag is checked before anything is decrypted. If someone edits the database
+directly, for example to mark a booking `Paid`, the app refuses that row and
+`/admin/security` lists it. To find an account by email, the app compares an
+HMAC of the address, so the address itself is never stored in readable form.
+
+Public catalogue data (workshop titles, dates, prices) is not encrypted because
+the site shows it to everyone. Row ids, dates and statuses stay readable so the
+database can count seats; the tag still protects them.
+
+### Keys
+
+- **Generation**: on first start, from primes and points computed in `crypto-core/`.
+- **Distribution**: code that encrypts receives only the public key. Public keys
+  are published at `/api/public-keys`.
+- **Storage**: secret halves are encrypted under the master key, which lives
+  outside the database.
+- **Rotation**: `/admin/security` creates new keys, re-encrypts every row in one
+  transaction and erases the old secrets.
+
+### Login and sessions
+
+- A correct password alone opens nothing. The 6-digit code comes second, works
+  once, and five wrong attempts lock the account for 15 minutes.
+- The session cookie is HttpOnly, Secure and SameSite, is replaced at each login
+  step, expires after 30 idle minutes or 8 hours, and stops working if it is
+  copied to a different browser.
+- Every form carries a CSRF token.
+- Suspending an account, changing its role or resetting its password signs it
+  out everywhere.
+- The forgot-password page answers the same whether or not the address exists.
+
+### Known limits
+
+- `crypto-core/` is coursework. It passes published test vectors but has had no
+  independent review, and JavaScript BigInt arithmetic is not constant-time. A
+  production system should use an audited library.
+- Random numbers come from an HMAC-DRBG written here, seeded once by the
+  operating system. JavaScript has no other safe source of randomness.
+- TLS (for example to the mail server or payment gateway, and in front of a
+  deployed site) is handled by Node and the host, not by this code.
+- The tag detects changed rows. It does not detect a deleted row, or a row
+  replaced with its own older version.
+- Someone who holds both the database and the master key can read everything.
+- Emails leave the app readable. `MAIL_OUTBOX=true` also saves them as readable
+  files, so it is off by default.
 
 ---
 
@@ -129,44 +222,27 @@ it — it issues session keys, redirects to a checkout page on its own route, an
 gets verified by `val_id` lookup. It can simulate a successful payment, a bank
 decline, and a customer cancellation, so every branch is demonstrable offline.
 
-### Authentication
-
-Standard bcrypt password hashing, plus:
-
-- **Remember me** — the split selector/validator pattern. The cookie carries
-  `selector:validator`; the database stores the selector in the clear and only a
-  SHA-256 hash of the validator, so a stolen database yields no usable cookies.
-  The validator rotates on every use, and a selector presented with the wrong
-  validator revokes every token for that user as a theft signal.
-- **Password reset** — single-use tokens, stored hashed, expiring after an hour.
-  The forgot-password endpoint responds identically whether or not the address
-  exists, so it cannot be used to enumerate accounts. A reset signs out every
-  remembered device.
-- **Login throttling** — an address locks for 15 minutes after 5 failed
-  attempts.
+The callback URLs given to a gateway carry an HMAC signature. A cancel, fail or
+success callback without a valid signature or a verified payment changes nothing.
 
 ---
 
 ## Testing
 
 ```bash
-npm run smoke
+npm test
 ```
 
-Boots the real server on a throwaway database and drives it over HTTP with a
-cookie jar. 114 assertions covering every journey, including the ones that are
-awkward to check by hand:
+The smoke suite boots the real server on a throwaway database and key file and
+drives it over HTTP with a cookie jar. Besides every normal journey, it checks:
 
-- a forged `/payment/success` callback is rejected rather than trusted
+- a dump of every table contains none of the test names, emails or references
+- a row edited, or swapped with another, in the database is rejected
+- data stays readable after key rotation, and old secrets are gone
+- a password without the code opens no page, and a used code is refused
+- a copied cookie, a form without its token and an unsigned callback are refused
 - five concurrent bookings on a one-seat workshop produce exactly one winner
-- a stale unpaid hold expires and releases its seat
-- one customer cannot open another customer's booking
-- a used password-reset token cannot be reused
-- a normal user gets 403 on the admin area
-
-```
-Results  114 passed, 0 failed  (114 checks)
-```
+- one customer cannot open or edit another customer's data
 
 ### Gateway adapters
 
@@ -193,27 +269,33 @@ Results  68 passed, 0 failed  (68 checks)
 
 ```
 corporate-workshops/
-├── server.js                   all routes
+├── server.js                   catalogue, booking, payment and admin routes
+├── routes/                     login, account, reviews, admin security
+├── crypto-core/                SHA, HMAC, PBKDF2, RSA, ECC, TOTP from scratch
 ├── config.js                   environment configuration
-├── db.js                       schema, migrations, seed data
+├── db.js                       schema and seed workshops
 ├── sqlite.js                   driver adapter (better-sqlite3 → node:sqlite)
 ├── helpers.js                  formatting and token helpers
 ├── services/
+│   ├── keys.js                 key management
+│   ├── vault.js                encrypted, integrity-checked storage
+│   ├── accounts.js             users, two-step login, reset links, throttling
+│   ├── passwords.js            password hashing in a worker thread
+│   ├── permissions.js          roles
+│   ├── sessions.js             sessions and CSRF
+│   ├── bookings.js             capacity and booking queries
 │   ├── payments.js             gateway facade
-│   ├── auth.js                 remember-me, reset tokens, throttling
-│   ├── mailer.js               templates + offline fallback
-│   └── gateways/
-│       ├── sandbox.js          built-in gateway
-│       ├── sslcommerz.js       SSLCommerz v4
-│       └── bkash.js            bKash Tokenized Checkout
+│   ├── mailer.js               email templates
+│   └── gateways/               sandbox, SSLCommerz, bKash
 ├── views/                      EJS templates
 ├── public/css/style.css        design system
 ├── public/js/app.js            progressive enhancement only
-├── scripts/                    seed, reset, smoke test
+├── scripts/                    seed, reset, key tools, tests
 └── docs/
     ├── DESIGN.md               generated design specification
     ├── AI-USAGE.md             AI usage declaration
-    └── TESTING.md              manual test checklist
+    ├── TESTING.md              manual test checklist
+    └── VIVA.md                 demonstration script
 ```
 
 ### Database driver
@@ -230,8 +312,8 @@ The app needs a persistent filesystem for its SQLite database, so a static host
 will not work. Render, Railway and Fly.io all suit it.
 
 1. Set `BASE_URL` to the deployed URL — payment gateways redirect back to it.
-2. Set `SESSION_SECRET` to a long random string.
-3. Mount a persistent disk at `data/`, or the database resets on each deploy.
+2. Mount a persistent disk at `data/`, or the database resets on each deploy.
+3. Keep the master key: mount `keys/` too, or set `MASTER_KEY` (see `.env.example`).
 4. Start command: `npm start`.
 
 ### Going live with a real gateway

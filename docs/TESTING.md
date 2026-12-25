@@ -1,16 +1,19 @@
 # Manual test checklist
 
-Automated coverage lives in `scripts/smoke-test.js` (`npm run smoke`, 114
-checks). This document is the by-hand walkthrough for a demo or viva, in the
+Automated coverage runs with `npm test`. For the security features, follow
+[VIVA.md](VIVA.md). This document is the by-hand walkthrough for a demo or viva, in the
 order that shows the system off best.
 
 Start clean:
 
 ```bash
-npm run reset-db
+npm run reset-db     # prints the administrator password once
 npm run seed
 npm start
 ```
+
+To read emails without a mail server, set `MAIL_OUTBOX=true` and leave
+`SMTP_HOST` empty in `.env`. Each message is then saved in `data/outbox/`.
 
 ---
 
@@ -44,16 +47,17 @@ npm start
 1. Register with password `abc` → rejected, too short.
 2. Register with mismatched passwords → rejected.
 3. Watch the strength meter as you type a good password.
-4. Register properly with **Keep me logged in** ticked.
-5. Admin → Account → "Remembered devices" lists that session.
+4. Register properly. Scan the QR code and type the 6-digit code.
+5. Account → "Active sessions" lists this device. Log in from a second browser,
+   then sign it out from here.
 
 **Password reset:**
 
 1. Log out. Go to `/login` → "Forgot password?".
 2. Enter an address that does not exist → the same "Check your inbox" response.
    The endpoint deliberately cannot be used to discover who has an account.
-3. Enter your real address. The reset link is printed to the server console and
-   saved in `data/outbox/`.
+3. Enter your real address. The reset link arrives by email, or in
+   `data/outbox/` when the outbox is on.
 4. Open the link, set a new password.
 5. Try the link a second time → rejected, single use.
 6. Log in with the old password → fails. New password → works.
@@ -100,12 +104,11 @@ real `tran_id` from an unpaid booking:
 /payment/success?tran_id=CW-XXXXXX&val_id=I-MADE-THIS-UP
 ```
 
-The booking is marked `Failed` with "Transaction could not be found at the
-gateway" — the forged redirect is not believed.
+The page answers with an error and the booking does not change.
 
 ## 7. Admin dashboard
 
-1. Log in as `admin@workshops.com` / `admin123`.
+1. Log in as `admin@workshops.com` with the printed password.
 2. Stat cards show revenue, bookings, conversion rate and outstanding enquiries.
 3. **Registrations tab**: filter by workshop, date, payment status; search by
    attendee, company or reference. Export the filtered set to CSV.

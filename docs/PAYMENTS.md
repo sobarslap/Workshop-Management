@@ -224,6 +224,6 @@ verification on its own. IPN is a safety net, not a dependency.
 2. Set `SSLCZ_IS_LIVE=true` or `BKASH_IS_LIVE=true` — the adapters swap to the
    production hosts automatically.
 3. Set `BASE_URL` to the real HTTPS domain.
-4. Set a long random `SESSION_SECRET`.
-5. Confirm `.env` is gitignored and no credentials are committed.
+4. Back up `keys/master.json` away from the database.
+5. Confirm `.env` is gitignored and `keys/` are gitignored and no credentials are committed.
 6. Run one small real transaction end to end before opening bookings.

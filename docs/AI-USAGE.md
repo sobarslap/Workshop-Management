@@ -13,7 +13,8 @@ directed and reviewed by me.
 |---|---|
 | Route handlers and business logic in `server.js` | Substantial — drafted with AI, reviewed and corrected |
 | Payment gateway adapters (`services/gateways/*`) | Substantial — written against the published SSLCommerz v4 and bKash Tokenized Checkout API documentation |
-| Authentication extras (`services/auth.js`) | Substantial — the selector/validator and reset-token designs are standard patterns, implemented with AI assistance |
+| Cryptography (`crypto-core/`) | Substantial — written by AI from the public standards (FIPS 180-4, FIPS 186-4, RFC 8017, RFC 2104, RFC 8018, RFC 6238) |
+| Encrypted storage, keys, login and sessions (`services/`, `routes/`) | Substantial — written by AI against the CSE447 requirements |
 | CSS design system (`public/css/style.css`) | Substantial — generated from the design token specification in `docs/DESIGN.md` |
 | EJS templates | Substantial |
 | Smoke test suite (`scripts/smoke-test.js`) | Substantial |
@@ -39,7 +40,7 @@ directed and reviewed by me.
 
 AI-generated code was not accepted on trust. Specifically:
 
-- The full 114-check smoke suite was written and run against the real server.
+- The original 114-check smoke suite was written and run against the real server.
   It found and led to fixes for three genuine defects:
   1. Flash messages were silently dropped whenever a handler set one and then
      rendered in the same request — this broke every validation message on the
@@ -51,6 +52,9 @@ AI-generated code was not accepted on trust. Specifically:
      tests blindly.
 - Every page was fetched over HTTP and checked for unrendered template tags,
   `undefined` leaking into output, and object-to-string leaks.
+- The cryptography is checked against published test vectors and, in the smoke
+  suite, by attacking the running app: edited rows, forged callbacks, copied
+  cookies and reused codes.
 - Payment verification was tested adversarially by forging gateway callbacks.
 - Capacity enforcement was tested under real concurrency.
 
