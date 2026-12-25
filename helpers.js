@@ -1,4 +1,4 @@
-const crypto = require('crypto');
+const { randomHex, constantTimeEqual } = require('./crypto-core');
 const config = require('./config');
 
 const SYMBOLS = { BDT: '\u09F3', USD: '$', EUR: '\u20AC', GBP: '\u00A3', INR: '\u20B9' };
@@ -80,27 +80,15 @@ function seatClass(remaining, capacity) {
   return 'badge-paid';
 }
 
-/** Booking reference sent to the gateway as tran_id — unique per attempt. */
-function generateTranId(bookingId) {
+/** Payment reference sent to the gateway as tran_id. Random, so it cannot be guessed. */
+function generateTranId() {
   const stamp = new Date().toISOString().slice(2, 10).replace(/-/g, '');
-  return `CW-${stamp}-${bookingId}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  return `CW-${stamp}-${randomHex(8).toUpperCase()}`; // 26 characters; SSLCommerz allows 30
 }
 
-function generateToken(bytes = 16) {
-  return crypto.randomBytes(bytes).toString('hex');
-}
+const generateToken = (bytes = 16) => randomHex(bytes);
 
-function sha256(value) {
-  return crypto.createHash('sha256').update(String(value)).digest('hex');
-}
-
-/** Constant-time compare so token checks do not leak timing information. */
-function safeEqual(a, b) {
-  const bufA = Buffer.from(String(a));
-  const bufB = Buffer.from(String(b));
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
+const safeEqual = (a, b) => constantTimeEqual(String(a), String(b));
 
 function initials(name) {
   return String(name || '?')
@@ -140,7 +128,6 @@ module.exports = {
   seatClass,
   generateTranId,
   generateToken,
-  sha256,
   safeEqual,
   initials,
   holdMinutesLeft,

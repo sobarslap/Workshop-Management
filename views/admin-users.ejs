@@ -1,0 +1,38 @@
+<%- include('partials/header') %>
+
+<div class="page">
+  <div class="container">
+    <div class="page-head">
+      <span class="eyebrow">Administration</span>
+      <h1>Accounts.</h1>
+      <p class="lead">Changes apply at once and sign the person out everywhere.</p>
+    </div>
+    <%- include('partials/admin-tabs') %>
+    <div class="table-wrap"><div class="table-scroll"><table class="data">
+      <thead><tr><th>#</th><th>Person</th><th>Role</th><th>Two-step login</th><th>Status</th><th class="right">Actions</th></tr></thead>
+      <tbody>
+        <% users.forEach(function (u) { %>
+          <tr>
+            <td class="mono"><%= u.id %></td>
+            <td class="ink"><%= u.name %><div class="small muted"><%= u.email %></div><% if (u.company) { %><div class="small muted"><%= u.company %></div><% } %></td>
+            <td><span class="badge <%= u.role === 'admin' ? 'badge-info' : 'badge-outline' %>"><%= u.role === 'admin' ? 'Administrator' : 'Customer' %></span></td>
+            <td><%= u.totp_enabled ? 'On' : 'Not set up yet' %></td>
+            <td><span class="badge <%= u.status === 'active' ? 'badge-paid' : 'badge-failed' %>"><%= u.status === 'active' ? 'Active' : 'Suspended' %></span></td>
+            <td class="right">
+              <% if (u.id === currentUser.id) { %><span class="small muted">You</span><% } else { %>
+                <div class="row" style="justify-content:flex-end;gap:6px">
+                  <form method="POST" action="/admin/users/<%= u.id %>/role" class="inline-form" onsubmit="return confirm('Change the role of this account?')"><%- csrfField %><button type="submit" class="btn btn-secondary btn-sm"><%= u.role === 'admin' ? 'Make customer' : 'Make admin' %></button></form>
+                  <form method="POST" action="/admin/users/<%= u.id %>/reset-2fa" class="inline-form" onsubmit="return confirm('Reset two-step login? Do this only after checking who is asking.')"><%- csrfField %><button type="submit" class="btn btn-ghost btn-sm">Reset two-step login</button></form>
+                  <form method="POST" action="/admin/users/<%= u.id %>/status" class="inline-form"><%- csrfField %><button type="submit" class="btn btn-danger btn-sm"><%= u.status === 'active' ? 'Suspend' : 'Reactivate' %></button></form>
+                </div>
+              <% } %>
+            </td>
+          </tr>
+        <% }); %>
+      </tbody>
+    </table></div></div>
+
+  </div>
+</div>
+
+<%- include('partials/footer') %>

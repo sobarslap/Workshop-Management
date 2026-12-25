@@ -71,6 +71,9 @@
       <a href="/admin/dashboard?tab=eoi" class="tab <%= tab === 'eoi' ? 'is-active' : '' %>">
         Enquiries <% if (stats.newEoi) { %><span class="badge badge-pending"><%= stats.newEoi %> new</span><% } else { %><span class="badge badge-outline"><%= stats.eoiCount %></span><% } %>
       </a>
+      <a href="/admin/reviews" class="tab">Reviews</a>
+      <a href="/admin/users" class="tab">Accounts</a>
+      <a href="/admin/security" class="tab">Security</a>
     </nav>
 
     <!-- ============ TAB: REGISTRATIONS ============ -->
@@ -163,7 +166,7 @@
                     <td class="right">
                       <div class="row" style="justify-content:flex-end;gap:6px">
                         <a href="/admin/bookings/<%= b.id %>" class="btn btn-secondary btn-sm">Details</a>
-                        <form method="POST" action="/admin/bookings/<%= b.id %>/status" class="inline-form">
+                        <form method="POST" action="/admin/bookings/<%= b.id %>/status" class="inline-form"><%- csrfField %>
                           <select name="payment_status" class="select" style="height:30px;font-size:12px;padding:0 26px 0 8px;width:auto"
                                   onchange="this.form.submit()" aria-label="Change payment status">
                             <% ['Pending','Paid','Failed','Cancelled','Expired','Refunded'].forEach(function (s) { %>
@@ -241,11 +244,11 @@
                       <a href="/admin/workshops/<%= w.id %>/attendees.csv" class="btn btn-ghost btn-sm">Roster</a>
                       <% if (w.status === 'active') { %>
                         <form method="POST" action="/admin/workshops/<%= w.id %>/cancel" class="inline-form"
-                              onsubmit="return confirm('Cancel this workshop? Everyone holding a seat will be emailed.')">
+                              onsubmit="return confirm('Cancel this workshop? Everyone holding a seat will be emailed.')"><%- csrfField %>
                           <button type="submit" class="btn btn-danger btn-sm">Cancel</button>
                         </form>
                       <% } else { %>
-                        <form method="POST" action="/admin/workshops/<%= w.id %>/reactivate" class="inline-form">
+                        <form method="POST" action="/admin/workshops/<%= w.id %>/reactivate" class="inline-form"><%- csrfField %>
                           <button type="submit" class="btn btn-secondary btn-sm">Re-activate</button>
                         </form>
                       <% } %>
@@ -309,7 +312,7 @@
                     </td>
                     <td class="small muted nowrap"><%= formatDateTime(e.created_at) %></td>
                     <td class="right">
-                      <form method="POST" action="/admin/eoi/<%= e.id %>/status" class="inline-form">
+                      <form method="POST" action="/admin/eoi/<%= e.id %>/status" class="inline-form"><%- csrfField %>
                         <select name="status" class="select" style="height:30px;font-size:12px;padding:0 26px 0 8px;width:auto"
                                 onchange="this.form.submit()" aria-label="Change enquiry status">
                           <% ['New','Contacted','Converted','Closed'].forEach(function (s) { %>

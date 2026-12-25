@@ -74,7 +74,7 @@
             </div>
           <% } %>
 
-          <form method="POST" action="/booking/<%= booking.id %>/checkout" data-once>
+          <form method="POST" action="/booking/<%= booking.id %>/checkout" data-once><%- csrfField %>
             <button type="submit" class="btn btn-primary btn-lg btn-block" data-busy="Opening secure checkout…">
               Pay <%= money(booking.amount, booking.currency) %> with <%= gateway.label %>
             </button>
@@ -107,7 +107,7 @@
         <div class="row mt-md">
           <a href="/my-bookings" class="btn btn-ghost btn-sm">Pay later</a>
           <form method="POST" action="/booking/<%= booking.id %>/release" class="inline-form"
-                onsubmit="return confirm('Cancel this booking and release the seat?')">
+                onsubmit="return confirm('Cancel this booking and release the seat?')"><%- csrfField %>
             <button type="submit" class="btn btn-ghost btn-sm" style="color:var(--error-deep)">Cancel booking</button>
           </form>
         </div>

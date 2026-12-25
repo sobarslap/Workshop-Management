@@ -1,18 +1,15 @@
 /**
- * Email sender with a graceful fallback.
+ * Email sender.
  *
  *  - If SMTP_HOST is set in .env, mail goes out for real via Nodemailer.
- *  - Otherwise every message is logged to the terminal AND written to
- *    data/outbox/ as an .html file, so the acknowledgment and confirmation
- *    emails can still be opened and demonstrated without a mail server.
- *
- * The fallback is what makes "confirmation email" a checkable feature offline:
- * open data/outbox/ and the messages are all there, rendered.
+ *  - MAIL_OUTBOX=true also allows readable copies in data/outbox/, for tests and
+ *    offline demos. It is off by default because those files are plaintext.
  */
 const fs = require('fs');
 const path = require('path');
 const nodemailer = require('nodemailer');
 const config = require('../config');
+const { maskEmail } = require('../helpers');
 
 const outboxDir = path.join(__dirname, '..', 'data', 'outbox');
 
@@ -52,17 +49,22 @@ async function sendMail(message) {
   if (transporter) {
     try {
       const info = await transporter.sendMail({ from: config.mail.from, ...message });
-      console.log(`[MAIL SENT] to=${to} subject="${subject}" id=${info.messageId}`);
+      console.log(`[MAIL SENT] to=${maskEmail(to)} subject="${subject}" id=${info.messageId}`);
       return { delivered: true };
     } catch (err) {
-      console.error(`[MAIL FAILED] to=${to} subject="${subject}" — ${err.message}`);
+      console.error(`[MAIL FAILED] to=${maskEmail(to)} subject="${subject}" — ${err.message}`);
       // Fall through so a broken mail server never blocks the user journey.
     }
   }
 
+  if (!config.mail.outbox) {
+    console.log(`[MAIL NOT SENT] "${subject}" to ${maskEmail(to)}. No mail server accepted it.`);
+    return { delivered: false };
+  }
+
   const file = writeToOutbox({ to, subject, html });
   console.log(
-    `\n[MAIL SIMULATED] To: ${to}\n                 Subject: ${subject}` +
+    `\n[MAIL SIMULATED] To: ${maskEmail(to)}\n                 Subject: ${subject}` +
       (file ? `\n                 Saved: ${path.relative(path.join(__dirname, '..'), file)}\n` : '\n')
   );
   return { delivered: false, file };
@@ -71,6 +73,10 @@ async function sendMail(message) {
 // ============================================================================
 // TEMPLATES — inline CSS only, matching the site's monochrome design language
 // ============================================================================
+/** Names and notes are typed by customers, so they are escaped before entering HTML. */
+const esc = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
 const INK = '#171717';
 const BODY = '#4d4d4d';
 const MUTE = '#888888';
@@ -122,10 +128,10 @@ const statusPill = (status) => {
 // ---------- 1. EOI acknowledgment ----------
 function eoiAcknowledgment({ name, email, workshop, formatDate, money, browseUrl }) {
   const html = shell(
-    `Thanks, ${name.split(' ')[0]} — we've got your interest.`,
+    `Thanks, ${esc(name.split(' ')[0])} — we've got your interest.`,
     `<p style="margin:0 0 4px">A member of our training team will be in touch within one business day to talk through dates, group sizes and any bespoke content you need.</p>
      ${table(
-       row('Workshop', workshop.title) +
+       row('Workshop', esc(workshop.title)) +
          row('Date', formatDate(workshop.workshop_date)) +
          row('Price per seat', money(workshop.price))
      )}
@@ -147,15 +153,15 @@ function bookingConfirmation({ booking, formatDate, money, confirmationUrl }) {
     }</p>
      ${table(
        row('Booking reference', `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px">${booking.tran_id}</code>`) +
-         row('Workshop', booking.title) +
+         row('Workshop', esc(booking.title)) +
          row('Date', formatDate(booking.workshop_date)) +
          (booking.start_time ? row('Time', `${booking.start_time} – ${booking.end_time || ''}`) : '') +
-         (booking.location ? row('Location', booking.location) : '') +
-         row('Attendee', booking.attendee_name) +
+         (booking.location ? row('Location', esc(booking.location)) : '') +
+         row('Attendee', esc(booking.attendee_name)) +
          row('Amount', money(booking.amount, booking.currency)) +
          row('Payment status', statusPill(booking.payment_status)) +
-         (booking.bank_tran_id ? row('Transaction ID', booking.bank_tran_id) : '') +
-         (booking.card_type ? row('Paid with', booking.card_type) : '')
+         (booking.bank_tran_id ? row('Transaction ID', esc(booking.bank_tran_id)) : '') +
+         (booking.card_type ? row('Paid with', esc(booking.card_type)) : '')
      )}
      ${button(confirmationUrl, paid ? 'View your confirmation' : 'Complete payment')}`
   );
@@ -170,7 +176,7 @@ function bookingConfirmation({ booking, formatDate, money, confirmationUrl }) {
 function passwordReset({ user, resetUrl, expiresMinutes }) {
   const html = shell(
     'Reset your password',
-    `<p style="margin:0 0 20px">We received a request to reset the password for <strong style="color:${INK}">${user.email}</strong>. Click below to choose a new one. This link works once and expires in ${expiresMinutes} minutes.</p>
+    `<p style="margin:0 0 20px">We received a request to reset the password for <strong style="color:${INK}">${esc(user.email)}</strong>. Click below to choose a new one. This link works once and expires in ${expiresMinutes} minutes.</p>
      ${button(resetUrl, 'Choose a new password')}
      <p style="margin:24px 0 0;font-size:13px;color:${MUTE}">If you didn't request this, you can safely ignore this email — your password will not change. The link is:<br>
      <span style="word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px">${resetUrl}</span></p>`,
@@ -186,7 +192,7 @@ function bookingCancelled({ booking, formatDate, reason }) {
     `<p style="margin:0 0 4px">${reason || 'The seat has been released and is available to other attendees again.'}</p>
      ${table(
        row('Booking reference', booking.tran_id || `#${booking.id}`) +
-         row('Workshop', booking.title) +
+         row('Workshop', esc(booking.title)) +
          row('Date', formatDate(booking.workshop_date)) +
          row('Status', statusPill(booking.payment_status))
      )}
@@ -200,7 +206,7 @@ function bookingCancelled({ booking, formatDate, reason }) {
 function workshopCancelled({ booking, formatDate }) {
   const html = shell(
     'A workshop you booked has been cancelled',
-    `<p style="margin:0 0 4px">We're sorry — <strong style="color:${INK}">${booking.title}</strong> on ${formatDate(
+    `<p style="margin:0 0 4px">We're sorry — <strong style="color:${INK}">${esc(booking.title)}</strong> on ${formatDate(
       booking.workshop_date
     )} has been cancelled by the organiser.</p>
      ${table(row('Booking reference', booking.tran_id || `#${booking.id}`) + row('Payment status', statusPill(booking.payment_status)))}
@@ -217,7 +223,7 @@ function workshopCancelled({ booking, formatDate }) {
 // ---------- 6. Welcome ----------
 function welcome({ user, browseUrl }) {
   const html = shell(
-    `Welcome aboard, ${user.name.split(' ')[0]}.`,
+    `Welcome aboard, ${esc(user.name.split(' ')[0])}.`,
     `<p style="margin:0 0 20px">Your account is ready. You can now book seats on any upcoming workshop, track your payment status, and download your receipts from one place.</p>
      ${button(browseUrl, 'Browse upcoming workshops')}`
   );

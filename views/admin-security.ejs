@@ -1,0 +1,78 @@
+<%- include('partials/header') %>
+
+<div class="page">
+  <div class="container">
+    <div class="page-head">
+      <span class="eyebrow">Administration</span>
+      <h1>Security.</h1>
+      <p class="lead">Encryption keys, record integrity and administrator actions.</p>
+    </div>
+    <%- include('partials/admin-tabs') %>
+    <% const damaged = scan.filter(function (t) { return t.damaged.length; }); %>
+    <div class="alert <%= damaged.length ? 'alert-error' : 'alert-success' %> mb-lg" role="status">
+      <span>
+        <% if (damaged.length) { %>
+          <strong>Changed outside the application:</strong>
+          <%= damaged.map(function (t) { return t.table + ' #' + t.damaged.join(', #'); }).join('; ') %>. These records are rejected everywhere.
+        <% } else { %>
+          All <%= scan.reduce(function (sum, t) { return sum + t.checked; }, 0) %> protected records passed the integrity check just now.
+        <% } %>
+      </span>
+    </div>
+
+    <h2 style="font-size:22px">Keys</h2>
+    <div class="table-wrap"><div class="table-scroll"><table class="data">
+      <thead><tr><th>Purpose</th><th>Algorithm</th><th>Version</th><th>Status</th><th>Created</th><th>Public key fingerprint</th></tr></thead>
+      <tbody>
+        <% keyList.forEach(function (k) { %>
+          <tr>
+            <td class="ink"><%= k.purpose %></td>
+            <td><%= k.algorithm %></td>
+            <td class="mono">v<%= k.version %></td>
+            <td><span class="badge <%= k.status === 'active' ? 'badge-paid' : 'badge-neutral' %>"><%= k.status === 'active' ? 'Active' : 'Retired, erased' %></span></td>
+            <td class="nowrap"><%= formatDateTime(k.created_at) %></td>
+            <td class="mono" style="font-size:12px"><%= k.fingerprint || 'Secret key, no public half' %></td>
+          </tr>
+        <% }); %>
+      </tbody>
+    </table></div></div>
+    <div class="row mt-md">
+      <form method="POST" action="/admin/security/rotate" class="inline-form" onsubmit="return confirm('Create new keys and re-encrypt every record? The site pauses for a few seconds.')"><%- csrfField %><button type="submit" class="btn btn-primary btn-sm">Rotate keys and re-encrypt all data</button></form>
+      <form method="POST" action="/admin/security/rotate-session" class="inline-form" onsubmit="return confirm('This signs everyone out, including you. Continue?')"><%- csrfField %><button type="submit" class="btn btn-danger btn-sm">Rotate session key</button></form>
+    </div>
+
+    <h2 class="mt-lg" style="font-size:22px">Protected tables</h2>
+    <div class="table-wrap"><div class="table-scroll"><table class="data">
+      <thead><tr><th>Table</th><th>Records checked</th><th>Rejected</th></tr></thead>
+      <tbody>
+        <% scan.forEach(function (t) { %>
+          <tr><td class="mono"><%= t.table %></td><td><%= t.checked %></td><td><%= t.damaged.length ? '#' + t.damaged.join(', #') : 'None' %></td></tr>
+        <% }); %>
+      </tbody>
+    </table></div></div>
+
+    <h2 class="mt-lg" style="font-size:22px">Role permissions</h2>
+    <div class="table-wrap"><div class="table-scroll"><table class="data">
+      <thead><tr><th>Permission</th><th>Customer</th><th>Administrator</th></tr></thead>
+      <tbody>
+        <% permissions.admin.forEach(function (p) { %>
+          <tr><td class="mono"><%= p %></td><td><%= permissions.user.includes(p) ? 'Yes' : 'No' %></td><td>Yes</td></tr>
+        <% }); %>
+      </tbody>
+    </table></div></div>
+
+    <h2 class="mt-lg" style="font-size:22px">Recent actions</h2>
+    <% if (events.length) { %>
+    <div class="table-wrap"><div class="table-scroll"><table class="data">
+      <thead><tr><th>When</th><th>By</th><th>Action</th><th>Details</th></tr></thead>
+      <tbody>
+        <% events.forEach(function (e) { %>
+          <tr><td class="nowrap"><%= formatDateTime(e.created_at) %></td><td><%= e.actor %></td><td class="mono"><%= e.event %></td><td><%= e.detail %></td></tr>
+        <% }); %>
+      </tbody>
+    </table></div></div>
+    <% } else { %><p class="small muted">Nothing recorded yet.</p><% } %>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

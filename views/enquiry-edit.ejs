@@ -1,0 +1,43 @@
+<%- include('partials/header') %>
+
+<div class="page">
+  <div class="container">
+    <div class="page-head">
+      <span class="eyebrow">Your enquiries</span>
+      <h1>Edit your enquiry.</h1>
+      <p class="lead">Sent as <%= enquiry.name %>, <%= enquiry.email %>.</p>
+    </div>
+    <div class="card card-lg" style="max-width:640px">
+      <form method="POST" action="/my-enquiries/<%= enquiry.id %>/edit" class="stack"><%- csrfField %>
+        <div class="field">
+          <label class="label" for="workshop_id">Workshop</label>
+          <select class="select" id="workshop_id" name="workshop_id" required>
+            <% workshops.forEach(function (w) { %>
+              <option value="<%= w.id %>" <%= w.id === enquiry.workshop_id ? 'selected' : '' %>><%= w.title %></option>
+            <% }); %>
+          </select>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label class="label" for="phone">Phone</label>
+            <input class="input" type="tel" id="phone" name="phone" value="<%= enquiry.phone || '' %>">
+          </div>
+          <div class="field">
+            <label class="label" for="company">Company</label>
+            <input class="input" type="text" id="company" name="company" value="<%= enquiry.company || '' %>">
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="message">Message</label>
+          <textarea class="textarea" id="message" name="message" maxlength="2000"><%= enquiry.message || '' %></textarea>
+        </div>
+        <div class="row">
+          <button type="submit" class="btn btn-primary">Save changes</button>
+          <a href="/my-enquiries" class="btn btn-ghost">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

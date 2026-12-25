@@ -10,7 +10,7 @@
         <p class="muted small">Free, and takes about a minute. Required before you can book a seat.</p>
       </div>
 
-      <form method="POST" action="/register" class="stack" novalidate>
+      <form method="POST" action="/register" class="stack" novalidate><%- csrfField %>
         <div class="field">
           <label class="label" for="name">Full name <span class="req">*</span></label>
           <input class="input" type="text" id="name" name="name" required autofocus
@@ -63,16 +63,10 @@
           <p id="confirm_password-hint" class="help"></p>
         </div>
 
-        <div class="field">
-          <label class="check">
-            <input type="checkbox" name="remember" value="1">
-            <span>Keep me logged in on this device</span>
-          </label>
-        </div>
-
         <button type="submit" class="btn btn-primary btn-lg btn-block">Create account</button>
 
         <p class="help center mb-0">
+          Next, you will link an authenticator app for two-step login.
           By creating an account you agree to our booking terms and cancellation policy.
         </p>
       </form>

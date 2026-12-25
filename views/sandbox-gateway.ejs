@@ -36,7 +36,7 @@
         including how the merchant handles a decline.
       </div>
 
-      <form method="POST" action="/sandbox-gateway/<%= session.session_key %>">
+      <form method="POST" action="/sandbox-gateway/<%= session.session_key %>"><%- csrfField %>
         <label class="label" style="font-size:13px">Payment method</label>
         <div class="gw-methods">
           <label class="gw-method"><input type="radio" name="method" value="Visa" checked>Visa</label>

@@ -1,0 +1,33 @@
+<%- include('partials/header') %>
+
+<div class="page">
+  <div class="container">
+    <div class="page-head">
+      <span class="eyebrow">Administration</span>
+      <h1>Reviews.</h1>
+      <p class="lead">Hidden reviews disappear from the public page. Their authors can still see them.</p>
+    </div>
+    <%- include('partials/admin-tabs') %>
+    <% if (reviews.length) { %>
+    <div class="table-wrap"><div class="table-scroll"><table class="data">
+      <thead><tr><th>Workshop</th><th>Author</th><th>Rating</th><th>Review</th><th>Status</th><th class="right">Actions</th></tr></thead>
+      <tbody>
+        <% reviews.forEach(function (r) { %>
+          <tr>
+            <td class="ink"><%= r.workshop_title %></td>
+            <td><%= r.author %><div class="small muted"><%= r.author_email %></div></td>
+            <td class="nowrap"><%= r.rating %> / 5</td>
+            <td style="max-width:360px;overflow-wrap:anywhere"><%= r.comment %></td>
+            <td><span class="badge <%= r.status === 'visible' ? 'badge-paid' : 'badge-neutral' %>"><%= r.status === 'visible' ? 'Visible' : 'Hidden' %></span></td>
+            <td class="right"><form method="POST" action="/admin/reviews/<%= r.id %>/toggle" class="inline-form"><%- csrfField %><button type="submit" class="btn btn-secondary btn-sm"><%= r.status === 'visible' ? 'Hide' : 'Show' %></button></form></td>
+          </tr>
+        <% }); %>
+      </tbody>
+    </table></div></div>
+    <% } else { %>
+      <div class="empty"><h4>No reviews yet</h4><p>Reviews from paying customers appear here.</p></div>
+    <% } %>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

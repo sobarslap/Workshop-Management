@@ -152,6 +152,50 @@
       </aside>
     </div>
 
+    <section id="reviews" class="card mt-lg">
+      <div class="card-head">
+        <h3 style="font-size:18px;letter-spacing:-0.5px">Reviews</h3>
+        <% if (averageRating) { %>
+          <span class="badge badge-outline"><%= averageRating.toFixed(1) %> out of 5 · <%= reviews.length %> review<%= reviews.length === 1 ? '' : 's' %></span>
+        <% } %>
+      </div>
+
+      <% reviews.forEach(function (r) { %>
+        <div style="padding:14px 0;border-bottom:1px solid var(--hairline)">
+          <div class="row-between">
+            <strong class="strong small"><%= r.author %></strong>
+            <span class="small" role="img" aria-label="<%= r.rating %> out of 5"><%= '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating) %></span>
+          </div>
+          <p class="small" style="margin:6px 0 4px;white-space:pre-line;overflow-wrap:anywhere"><%= r.comment %></p>
+          <span class="small muted"><%= formatDateTime(r.created_at) %><%= r.updated_at ? ' · edited' : '' %></span>
+        </div>
+      <% }); %>
+      <% if (!reviews.length) { %><p class="small muted">No reviews yet.</p><% } %>
+
+      <% if (canReview) { %>
+        <form method="POST" action="/workshops/<%= workshop.id %>/review" class="stack mt-md"><%- csrfField %>
+          <% if (ownReview && ownReview.status === 'hidden') { %>
+            <div class="alert alert-warning"><span>An administrator has hidden your review. You can still edit it.</span></div>
+          <% } %>
+          <div class="field">
+            <label class="label" for="rating"><%= ownReview ? 'Edit your rating' : 'Your rating' %></label>
+            <select class="select" id="rating" name="rating" required>
+              <% [5, 4, 3, 2, 1].forEach(function (n) { %>
+                <option value="<%= n %>" <%= ownReview && ownReview.rating === n ? 'selected' : '' %>><%= n %> out of 5</option>
+              <% }); %>
+            </select>
+          </div>
+          <div class="field">
+            <label class="label" for="comment">Your review</label>
+            <textarea class="textarea" id="comment" name="comment" maxlength="1500" required><%= ownReview ? ownReview.comment : '' %></textarea>
+          </div>
+          <div class="field mb-0"><button type="submit" class="btn btn-primary"><%= ownReview ? 'Save changes' : 'Post review' %></button></div>
+        </form>
+      <% } else { %>
+        <p class="help mb-0">Customers can review a workshop once their booking is paid.</p>
+      <% } %>
+    </section>
+
     <% if (related.length) { %>
       <div class="section-tight">
         <div class="section-head">

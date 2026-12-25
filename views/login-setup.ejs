@@ -1,0 +1,33 @@
+<%- include('partials/header') %>
+
+<div class="auth-shell">
+  <div class="mesh mesh-sm" aria-hidden="true"></div>
+  <div class="container page-tight">
+    <div class="auth-card">
+      <div class="auth-head">
+        <span class="eyebrow">Step 2 of 2</span>
+        <h1>Set up two-step login.</h1>
+        <p class="muted small">Scan this with Google Authenticator, Microsoft Authenticator or any similar app. You only do this once.</p>
+      </div>
+
+      <div style="width:220px;margin:0 auto;background:#fff"><%- qr %></div>
+      <p class="help center">
+        Cannot scan it? Type this key into the app:<br>
+        <code id="totp-secret" style="word-break:break-all"><%= secret %></code>
+      </p>
+
+      <form method="POST" action="/login/verify" class="stack"><%- csrfField %>
+        <div class="field">
+          <label class="label" for="code">6-digit code</label>
+          <input class="input mono" type="text" id="code" name="code" required autofocus inputmode="numeric"
+                 pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" placeholder="123456">
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Confirm and log in</button>
+      </form>
+
+      <div class="auth-foot"><a href="/login">Cancel and go back</a></div>
+    </div>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

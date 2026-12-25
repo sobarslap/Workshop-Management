@@ -44,7 +44,7 @@
     <% } %>
 
     <div class="card card-lg">
-      <form method="POST" action="<%= editing ? '/admin/workshops/' + workshop.id + '/edit' : '/admin/workshops/new' %>" class="stack" novalidate>
+      <form method="POST" action="<%= editing ? '/admin/workshops/' + workshop.id + '/edit' : '/admin/workshops/new' %>" class="stack" novalidate><%- csrfField %>
 
         <div class="field">
           <label class="label" for="title">Title <span class="req">*</span></label>
@@ -144,7 +144,7 @@
           registrations tab.
         </p>
         <form method="POST" action="/admin/workshops/<%= workshop.id %>/cancel"
-              onsubmit="return confirm('Cancel this workshop and notify all attendees?')">
+              onsubmit="return confirm('Cancel this workshop and notify all attendees?')"><%- csrfField %>
           <button type="submit" class="btn btn-danger btn-sm">Cancel workshop</button>
         </form>
       </div>

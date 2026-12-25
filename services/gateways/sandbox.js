@@ -23,7 +23,7 @@
  * Because step 4 never trusts step 3, the security model matches the real
  * providers and the switch between them changes nothing in server.js.
  */
-const db = require('../../db');
+const vault = require('../vault');
 const helpers = require('../../helpers');
 
 const id = 'sandbox';
@@ -42,25 +42,11 @@ function configHint() {
 async function createSession(order) {
   const sessionKey = `SBX-${helpers.generateToken(12).toUpperCase()}`;
 
-  db.prepare(
-    `INSERT INTO sandbox_sessions
-      (session_key, tran_id, amount, currency, product_name,
-       customer_name, customer_email, customer_phone,
-       success_url, fail_url, cancel_url, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED')`
-  ).run(
-    sessionKey,
-    order.tranId,
-    Number(order.amount),
-    order.currency,
-    order.productName,
-    order.customer.name,
-    order.customer.email,
-    order.customer.phone || '',
-    order.successUrl,
-    order.failUrl,
-    order.cancelUrl
-  );
+  vault.insert('sandbox_sessions', {
+    status: 'CREATED', session_key: sessionKey, tran_id: order.tranId,
+    amount: Number(order.amount), currency: order.currency, product_name: order.productName, customer_name: order.customer.name,
+    success_url: order.successUrl, fail_url: order.failUrl, cancel_url: order.cancelUrl,
+  });
 
   return {
     redirectUrl: `/sandbox-gateway/${sessionKey}`,
@@ -79,7 +65,7 @@ async function verify({ booking, payload }) {
   const valId = payload.val_id;
   if (!valId) return { ok: false, reason: 'No val_id was returned by the gateway.', raw: null };
 
-  const session = db.prepare('SELECT * FROM sandbox_sessions WHERE val_id = ?').get(valId);
+  const session = vault.get('sandbox_sessions', 'val_lookup = ?', vault.lookup(valId));
   if (!session) return { ok: false, reason: 'Transaction could not be found at the gateway.', raw: null };
 
   if (session.status !== 'VALID') {
@@ -118,7 +104,9 @@ async function verify({ booking, payload }) {
 
 /** Refunds are instant here — the session is simply flagged. */
 async function refund({ booking }) {
-  db.prepare("UPDATE sandbox_sessions SET status = 'REFUNDED' WHERE tran_id = ?").run(booking.tran_id);
+  const session = vault.get('sandbox_sessions', "tran_lookup = ? AND status = 'VALID'", vault.lookup(booking.tran_id));
+  if (!session) return { ok: false, reason: 'No completed payment was found at the gateway.' };
+  vault.update('sandbox_sessions', session.id, { status: 'REFUNDED' });
   return { ok: true, refundId: `SBX-RF-${helpers.generateToken(6).toUpperCase()}` };
 }
 

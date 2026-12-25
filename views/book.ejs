@@ -15,7 +15,7 @@
     <div class="checkout-grid">
       <div>
         <div class="card card-lg">
-          <form method="POST" action="/book/<%= workshop.id %>" class="stack" novalidate data-once>
+          <form method="POST" action="/book/<%= workshop.id %>" class="stack" novalidate data-once><%- csrfField %>
             <div class="grid-2">
               <div class="field">
                 <label class="label" for="attendee_name">Attendee name <span class="req">*</span></label>

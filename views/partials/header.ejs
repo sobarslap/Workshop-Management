@@ -36,6 +36,7 @@
           <a href="/admin/dashboard" class="nav-link <%= path.startsWith('/admin') ? 'is-active' : '' %>">Dashboard</a>
         <% } else if (currentUser) { %>
           <a href="/my-bookings" class="nav-link <%= path === '/my-bookings' ? 'is-active' : '' %>">My bookings</a>
+          <a href="/my-enquiries" class="nav-link <%= path.startsWith('/my-enquiries') ? 'is-active' : '' %>">My enquiries</a>
         <% } %>
       </nav>
 
@@ -45,7 +46,7 @@
             <span class="avatar"><%= initials(currentUser.name) %></span>
             <span><%= currentUser.name.split(' ')[0] %></span>
           </a>
-          <form action="/logout" method="POST" class="inline-form">
+          <form action="/logout" method="POST" class="inline-form"><%- csrfField %>
             <button type="submit" class="btn btn-secondary btn-sm">Log out</button>
           </form>
         <% } else { %>

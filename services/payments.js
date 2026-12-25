@@ -15,7 +15,7 @@
  * key should degrade the demo, not break the booking flow.
  */
 const config = require('../config');
-const db = require('../db');
+const vault = require('./vault');
 
 const sandbox = require('./gateways/sandbox');
 const sslcommerz = require('./gateways/sslcommerz');
@@ -66,25 +66,17 @@ function describe() {
 /** Append-only audit trail. Every state change on a payment lands here. */
 function logEvent(bookingId, event, detail, payload) {
   try {
-    db.prepare(
-      'INSERT INTO payment_events (booking_id, event, gateway, detail, payload) VALUES (?, ?, ?, ?, ?)'
-    ).run(
-      bookingId,
-      event,
-      active.id,
-      detail ? String(detail).slice(0, 500) : null,
-      payload ? JSON.stringify(payload).slice(0, 8000) : null
-    );
+    vault.insert('payment_events', {
+      booking_id: bookingId, event, gateway: active.id,
+      detail: detail ? String(detail).slice(0, 500) : null,
+      payload: payload ? JSON.stringify(payload).slice(0, 1500) : null,
+    });
   } catch (err) {
     console.error('[PAYMENTS] Could not write audit event:', err.message);
   }
 }
 
-function eventsFor(bookingId) {
-  return db
-    .prepare('SELECT * FROM payment_events WHERE booking_id = ? ORDER BY id DESC')
-    .all(bookingId);
-}
+const eventsFor = (bookingId) => vault.all('payment_events', 'booking_id = ? ORDER BY id DESC', bookingId);
 
 async function createSession(order) {
   return active.createSession(order);

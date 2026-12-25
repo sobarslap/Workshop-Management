@@ -1,4 +1,5 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
+const path = require('path');
 
 function bool(value, fallback) {
   if (value === undefined || value === '') return fallback;
@@ -18,7 +19,6 @@ const gateway = (process.env.PAYMENT_GATEWAY || process.env.PAYMENT_MODE || 'san
 module.exports = {
   port: num(process.env.PORT, 3000),
   baseUrl: (process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000').replace(/\/$/, ''),
-  sessionSecret: process.env.SESSION_SECRET || 'change-me-in-production',
   env: process.env.NODE_ENV || 'development',
 
   brand: {
@@ -33,7 +33,12 @@ module.exports = {
   seatHoldMinutes: num(process.env.SEAT_HOLD_MINUTES, 30),
 
   auth: {
-    rememberDays: num(process.env.REMEMBER_ME_DAYS, 30),
+    pbkdf2Iterations: num(process.env.PBKDF2_ITERATIONS, 600000),
+    sessionIdleMinutes: num(process.env.SESSION_IDLE_MINUTES, 30),
+    sessionMaxHours: num(process.env.SESSION_MAX_HOURS, 8),
+    // Browsers accept Secure cookies on http://localhost. Turn this off only to
+    // test from another device over plain http.
+    cookieSecure: bool(process.env.COOKIE_SECURE, true),
     resetTokenMinutes: num(process.env.RESET_TOKEN_MINUTES, 60),
     maxLoginAttempts: num(process.env.MAX_LOGIN_ATTEMPTS, 5),
     lockoutMinutes: num(process.env.LOCKOUT_MINUTES, 15),
@@ -43,7 +48,6 @@ module.exports = {
 
   sandbox: {
     latencyMs: num(process.env.SANDBOX_LATENCY_MS, 600),
-    secret: process.env.SANDBOX_SECRET || 'local-sandbox-signing-key',
   },
 
   sslcommerz: {
@@ -71,7 +75,19 @@ module.exports = {
     timeoutMs: num(process.env.BKASH_TIMEOUT_MS, 20000),
   },
 
+  // The master key stays outside the database. MASTER_KEY (base64) suits hosts
+  // without a private disk; otherwise it is read from this file.
+  masterKey: process.env.MASTER_KEY || '',
+  masterKeyFile: process.env.MASTER_KEY_FILE || path.join(__dirname, 'keys', 'master.json'),
+
+  admin: {
+    email: (process.env.ADMIN_EMAIL || 'admin@workshops.com').toLowerCase().trim(),
+    password: process.env.ADMIN_PASSWORD || '',
+  },
+
   mail: {
+    // Writes readable copies of every email to data/outbox/. For tests and offline demos.
+    outbox: bool(process.env.MAIL_OUTBOX, false),
     host: process.env.SMTP_HOST || '',
     port: num(process.env.SMTP_PORT, 587),
     secure: bool(process.env.SMTP_SECURE, false),

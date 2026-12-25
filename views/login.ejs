@@ -10,7 +10,7 @@
         <p class="muted small">You need an account to book a workshop seat.</p>
       </div>
 
-      <form method="POST" action="/login" class="stack" novalidate>
+      <form method="POST" action="/login" class="stack" novalidate><%- csrfField %>
         <div class="field">
           <label class="label" for="email">Email</label>
           <input class="input" type="email" id="email" name="email" required autofocus
@@ -29,17 +29,7 @@
           </div>
         </div>
 
-        <div class="field">
-          <label class="check">
-            <input type="checkbox" name="remember" value="1">
-            <span>
-              Keep me logged in
-              <span class="help" style="margin-top:2px">Stays signed in on this device for <%= 30 %> days. Don't use this on a shared computer.</span>
-            </span>
-          </label>
-        </div>
-
-        <button type="submit" class="btn btn-primary btn-lg btn-block">Log in</button>
+        <button type="submit" class="btn btn-primary btn-lg btn-block">Continue</button>
       </form>
 
       <div class="auth-foot">
@@ -47,23 +37,9 @@
       </div>
     </div>
 
-    <div class="card card-soft mt-md">
-      <span class="eyebrow" style="margin-bottom:10px">Demo accounts</span>
-      <div class="cred-list">
-        <div class="cred">
-          <span>Administrator</span>
-          <span class="mono">admin@workshops.com / admin123</span>
-        </div>
-        <div class="cred">
-          <span>Customer</span>
-          <span class="mono">register your own in seconds</span>
-        </div>
-      </div>
-      <p class="help mb-0">
-        After <%= 5 %> failed attempts an account is locked for a short period — that's the
-        brute-force guard, not a bug.
-      </p>
-    </div>
+    <p class="auth-aside">
+      Next, you will enter a 6-digit code from your authenticator app.
+    </p>
   </div>
 </div>
 
