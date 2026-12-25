@@ -28,10 +28,11 @@ if (fs.existsSync(outbox)) {
   console.log(`  removed data/outbox/ (${count} simulated emails)`);
 }
 
-console.log(removed ? '\nDatabase cleared. Start the server to rebuild it.\n' : '\nNothing to clear.\n');
+console.log(removed ? '\nDatabase cleared.\n' : '\nNothing to clear.\n');
 
 // Rebuilding immediately means the next `npm start` is instant and any schema
-// error surfaces here rather than on the first page load.
-require('../db');
-console.log('Rebuilt with seed workshops and the default admin account.\n');
-process.exit(0);
+// error surfaces here rather than on the first page load. The master key file is
+// kept: it is unrelated to the data, and other databases may depend on it.
+require('../services/accounts')
+  .ensureAdmin()
+  .then(() => console.log('Rebuilt with seed workshops and a new administrator account.\n'));

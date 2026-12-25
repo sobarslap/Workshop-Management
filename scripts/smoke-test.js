@@ -8,17 +8,28 @@
  *
  * Run with:  npm run smoke
  *
- * It uses a throwaway database (data/smoke.db) so your real data is untouched.
+ * It also attacks the security features: forged callbacks, tampered rows,
+ * missing form tokens, stolen cookies, reused codes and key rotation.
+ *
+ * It uses a throwaway database and master key, so your real data is untouched.
  */
 process.env.DB_FILE = 'smoke.db';
 process.env.PAYMENT_GATEWAY = 'sandbox';
 process.env.SANDBOX_LATENCY_MS = '0';
 process.env.PORT = process.env.SMOKE_PORT || '3999';
 process.env.BASE_URL = `http://localhost:${process.env.PORT}`;
-process.env.SESSION_SECRET = 'smoke-test-secret';
+process.env.MAIL_OUTBOX = 'true';
+process.env.SMTP_HOST = ''; // never send real email from a test
+process.env.PBKDF2_ITERATIONS = '1000'; // fast tests; the real default is checked below
+process.env.ADMIN_EMAIL = 'admin@workshops.com';
+process.env.ADMIN_PASSWORD = 'smoke-admin-1';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+
+const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-smoke-'));
+process.env.MASTER_KEY_FILE = path.join(keyDir, 'master.json');
 
 const dbFile = path.join(__dirname, '..', 'data', 'smoke.db');
 ['', '-wal', '-shm'].forEach((suffix) => {
@@ -27,6 +38,10 @@ const dbFile = path.join(__dirname, '..', 'data', 'smoke.db');
 });
 
 const app = require('../server');
+const { totp } = require('../crypto-core');
+const accounts = require('../services/accounts');
+const keys = require('../services/keys');
+const vault = require('../services/vault');
 const BASE = process.env.BASE_URL;
 
 let passed = 0;
@@ -51,10 +66,17 @@ function section(name) {
 /** A tiny cookie-jar-backed fetch so sessions survive between requests. */
 function makeClient() {
   const jar = new Map();
+  let csrf = null;
 
-  return async function client(pathname, options = {}) {
+  const client = async function client(pathname, options = {}) {
     const url = pathname.startsWith('http') ? pathname : BASE + pathname;
     const headers = { ...(options.headers || {}) };
+
+    // A browser submits the token from the page it is on.
+    if (options.method === 'POST' && options.csrf !== false) {
+      if (!csrf) await client('/login');
+      options = { ...options, body: { _csrf: csrf, ...(options.body || {}) } };
+    }
 
     if (jar.size) {
       headers.cookie = [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -90,11 +112,36 @@ function makeClient() {
     }
 
     const text = await response.text();
-    return { status: response.status, text, location, url };
+    csrf = text.match(/name="_csrf" value="([0-9a-f]+)"/)?.[1] || csrf;
+    return { status: response.status, text, location, url, headers: response.headers };
   };
+  client.jar = jar;
+  return client;
 }
 
+/** The code an authenticator app would show, `ahead` time steps from now. */
+const codeFor = (secret, ahead = 0) => totp.codeAt(totp.base32Decode(secret), totp.currentStep() + ahead);
+
+/** Registers and completes two-step setup. Leaves client.secret for later logins. */
+async function register(client, fields) {
+  const setup = await client('/register', { method: 'POST', body: { password: 'goodpass1', confirm_password: 'goodpass1', ...fields } });
+  client.secret = setup.text.match(/id="totp-secret"[^>]*>([A-Z2-7]+)</)?.[1];
+  client.setupPage = setup;
+  return client('/login/verify', { method: 'POST', body: { code: codeFor(client.secret) } });
+}
+
+/** Both login steps. Codes work once, so the replay marker is cleared to allow several logins in one test run. */
+async function login(client, email, password, secret) {
+  const first = await client('/login', { method: 'POST', body: { email, password } });
+  if (!first.text.includes('6-digit code')) return first;
+  vault.update('users', accounts.findByEmail(email).id, { totp_last_step: 0 });
+  return client('/login/verify', { method: 'POST', body: { code: codeFor(secret) } });
+}
+
+const bookingBy = (email) => vault.all('bookings').find((b) => b.attendee_email === email);
+
 async function run() {
+  await accounts.ensureAdmin();
   const server = app.listen(process.env.PORT);
   await new Promise((resolve) => server.once('listening', resolve));
 
@@ -140,7 +187,7 @@ async function run() {
     check('EOI submission accepted', eoiRes.status === 200, `status ${eoiRes.status}`);
     check('EOI success page shown', eoiRes.text.includes('Thanks, Nadia'));
 
-    const eoiRow = db.prepare('SELECT * FROM eoi_submissions WHERE email = ?').get('nadia@acme.test');
+    const eoiRow = vault.all('eoi_submissions').find((e) => e.email === 'nadia@acme.test');
     check('EOI stored in database', Boolean(eoiRow));
     check('EOI linked to the chosen workshop', eoiRow && eoiRow.workshop_id === workshop.id);
     check('EOI starts with status "New"', eoiRow && eoiRow.status === 'New');
@@ -172,20 +219,9 @@ async function run() {
     });
     check('Mismatched passwords rejected', mismatch.text.includes('do not match'));
 
-    const registered = await user('/register', {
-      method: 'POST',
-      body: {
-        name: 'Rafiq Ahmed',
-        email: 'buyer@acme.test',
-        phone: '01722222222',
-        company: 'Acme Ltd',
-        password: 'goodpass1',
-        confirm_password: 'goodpass1',
-        remember: '1',
-      },
-    });
-    check('Registration succeeds', registered.status === 200);
-    check('User is logged in after registering', registered.text.includes('Rafiq'));
+    const registered = await register(user, { name: 'Rafiq Ahmed', email: 'buyer@acme.test', phone: '01722222222', company: 'Acme Ltd' });
+    check('Registration leads to authenticator setup, with a QR code', user.setupPage.text.includes('Set up two-step login') && user.setupPage.text.includes('<svg'));
+    check('Logged in only after the first code', !user.setupPage.text.includes('Log out') && registered.text.includes('Log out') && registered.text.includes('Rafiq'));
 
     const duplicate = await makeClient()('/register', {
       method: 'POST',
@@ -193,14 +229,9 @@ async function run() {
     });
     check('Duplicate email rejected', duplicate.text.includes('already exists'));
 
-    const dbUser = db.prepare('SELECT * FROM users WHERE email = ?').get('buyer@acme.test');
-    check('Password stored as a bcrypt hash', Boolean(dbUser) && dbUser.password_hash.startsWith('$2'));
+    const dbUser = db.prepare('SELECT * FROM users WHERE id = ?').get(accounts.findByEmail('buyer@acme.test').id);
+    check('Password stored as a salted PBKDF2 hash', /^pbkdf2-sha256\$\d+\$[0-9a-f]{32}\$[0-9a-f]{64}$/.test(dbUser.password_hash));
     check('Password never stored in plain text', Boolean(dbUser) && !dbUser.password_hash.includes('goodpass1'));
-
-    // ---- Login feature: remember me ----
-    const remembered = db.prepare('SELECT * FROM remember_tokens WHERE user_id = ?').get(dbUser.id);
-    check('Remember-me token issued', Boolean(remembered));
-    check('Remember-me validator is hashed, not raw', Boolean(remembered) && remembered.validator_hash.length === 64);
 
     // ---- Login feature: throttle ----
     const attacker = makeClient();
@@ -213,13 +244,32 @@ async function run() {
       lockMessage = res.text;
     }
     check('Account locks after repeated failed logins', lockMessage.includes('locked') || lockMessage.includes('Too many'));
-    db.prepare('DELETE FROM login_attempts WHERE email = ?').run('buyer@acme.test');
+    accounts.clearFailures('buyer@acme.test');
 
-    const goodLogin = await makeClient()('/login', {
-      method: 'POST',
-      body: { email: 'buyer@acme.test', password: 'goodpass1' },
-    });
-    check('Correct credentials log in', goodLogin.text.includes('Welcome back'));
+    // ================= TWO-STEP LOGIN =================
+    section('Two-step login');
+    const halfway = makeClient();
+    const afterPassword = await halfway('/login', { method: 'POST', body: { email: 'buyer@acme.test', password: 'goodpass1' } });
+    check('Correct password asks for a code', afterPassword.text.includes('Enter your code'));
+    for (const route of ['/account', '/my-bookings', `/book/${workshop.id}`, '/admin/dashboard']) {
+      const res = await halfway(route, { follow: false });
+      check(`Password alone does not open ${route}`, res.status === 302 && res.location === '/login', `status ${res.status}`);
+    }
+    const reused = await halfway('/login/verify', { method: 'POST', body: { code: codeFor(user.secret, 0) } });
+    check('A code that was already used is refused', reused.text.includes('already used') || reused.text.includes('not correct'));
+    const wrongCode = await halfway('/login/verify', { method: 'POST', body: { code: '000000' } });
+    check('A wrong code is refused', wrongCode.text.includes('not correct'));
+    const setupAgain = await halfway('/login/setup', { follow: false });
+    check('The secret is never shown again after setup', setupAgain.status === 302 && setupAgain.location === '/login/verify');
+    const goodLogin = await login(makeClient(), 'buyer@acme.test', 'goodpass1', user.secret);
+    check('Password plus a fresh code logs in', goodLogin.text.includes('Welcome back'));
+
+    const guesser = makeClient();
+    await guesser('/login', { method: 'POST', body: { email: 'buyer@acme.test', password: 'goodpass1' } });
+    let guess;
+    for (let i = 0; i < 5; i++) guess = await guesser('/login/verify', { method: 'POST', body: { code: '000000' } });
+    check('Guessing codes locks the account', guess.text.includes('Too many') || guess.text.includes('expired'));
+    accounts.clearFailures('buyer@acme.test');
 
     // ================= FEATURE 5: BOOKING FLOW =================
     section('Feature 5 — Booking flow');
@@ -238,7 +288,7 @@ async function run() {
     });
     check('Booking created and lands on payment page', booked.status === 200 && booked.text.includes('Complete your payment'));
 
-    const booking = db.prepare('SELECT * FROM bookings WHERE attendee_email = ?').get('rafiq@acme.test');
+    const booking = bookingBy('rafiq@acme.test');
     check('Booking row created', Boolean(booking));
     check('Booking starts as Pending', booking && booking.payment_status === 'Pending');
     check('Booking has a unique transaction reference', booking && booking.tran_id.startsWith('CW-'));
@@ -261,7 +311,7 @@ async function run() {
     const gatewayPage = await user(`/sandbox-gateway/${sessionKey}`);
     check('Hosted checkout page renders', gatewayPage.status === 200 && gatewayPage.text.includes('Sandbox Gateway'));
 
-    const sessionRow = db.prepare('SELECT * FROM sandbox_sessions WHERE session_key = ?').get(sessionKey);
+    const sessionRow = vault.get('sandbox_sessions', 'session_lookup = ?', vault.lookup(sessionKey));
     check('Gateway session recorded', Boolean(sessionRow) && sessionRow.status === 'CREATED');
     check('Gateway session amount matches the booking',
       sessionRow && Number(sessionRow.amount) === Number(booking.amount));
@@ -272,16 +322,16 @@ async function run() {
     });
     check('Payment completes and shows confirmation', paidResult.text.includes('booked') && paidResult.text.includes(booking.tran_id));
 
-    const paidBooking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(booking.id);
+    const paidBooking = vault.byId('bookings', booking.id);
     check('Booking marked Paid', paidBooking.payment_status === 'Paid');
     check('paid_at timestamp recorded', Boolean(paidBooking.paid_at));
     check('Bank transaction id stored', Boolean(paidBooking.bank_tran_id));
     check('Payment method stored', paidBooking.card_type === 'bKash');
-    check('Raw gateway response archived', Boolean(paidBooking.gateway_response));
 
-    const events = db.prepare('SELECT * FROM payment_events WHERE booking_id = ?').all(booking.id);
+    const events = vault.all('payment_events', 'booking_id = ?', booking.id);
     check('Payment audit trail written', events.length >= 3, `${events.length} events`);
     check('Audit trail contains a paid event', events.some((e) => e.event === 'payment.paid'));
+    check('Gateway response archived with the event', events.some((e) => e.event === 'payment.paid' && e.payload.includes('VALID')));
 
     const confirmEmail = fs.readdirSync(outbox).some((f) => f.includes('confirmed'));
     check('Confirmation email generated', confirmEmail);
@@ -295,42 +345,42 @@ async function run() {
       `/payment/success?tran_id=${encodeURIComponent(paidBooking.tran_id)}&val_id=TOTALLY-MADE-UP`,
       { follow: false }
     );
+    check('Forged callback does not reveal the private booking link', !forged.location.includes('t='), `→ ${forged.location}`);
     check('Forged callback on a paid booking does not corrupt it',
       db.prepare('SELECT payment_status FROM bookings WHERE id = ?').get(booking.id).payment_status === 'Paid');
 
     // A brand-new booking hit with a forged success callback must NOT become paid.
     const victimClient = makeClient();
-    await victimClient('/register', {
-      method: 'POST',
-      body: { name: 'Victim User', email: 'victim@acme.test', password: 'goodpass1', confirm_password: 'goodpass1' },
-    });
+    await register(victimClient, { name: 'Victim User', email: 'victim@acme.test' });
     const otherWorkshop = db.prepare("SELECT * FROM workshops WHERE status = 'active' AND id <> ? LIMIT 1").get(workshop.id);
     await victimClient(`/book/${otherWorkshop.id}`, {
       method: 'POST',
       body: { attendee_name: 'Victim User', attendee_email: 'victim@acme.test' },
     });
-    const victimBooking = db.prepare('SELECT * FROM bookings WHERE attendee_email = ?').get('victim@acme.test');
+    const victimBooking = bookingBy('victim@acme.test');
     await makeClient()(
       `/payment/success?tran_id=${encodeURIComponent(victimBooking.tran_id)}&val_id=FORGED-VAL-ID`,
       { follow: false }
     );
-    const afterForge = db.prepare('SELECT * FROM bookings WHERE id = ?').get(victimBooking.id);
+    const afterForge = vault.byId('bookings', victimBooking.id);
     check('Forged success callback is rejected, not trusted',
       afterForge.payment_status !== 'Paid', `status became ${afterForge.payment_status}`);
-    check('Rejection reason recorded', Boolean(afterForge.payment_note));
+    check('Forged success callback leaves the booking untouched', afterForge.payment_status === 'Pending');
+    for (const outcome of ['cancel', 'fail']) {
+      const res = await makeClient()(`/payment/${outcome}?tran_id=${victimBooking.tran_id}&sig=${'0'.repeat(64)}`, { follow: false });
+      check(`A stranger cannot ${outcome} someone's payment`,
+        res.status === 400 && vault.byId('bookings', victimBooking.id).payment_status === 'Pending');
+    }
 
     // ================= PAYMENT: DECLINE + CANCEL =================
     section('Payment — decline and cancel paths');
     const declineClient = makeClient();
-    await declineClient('/register', {
-      method: 'POST',
-      body: { name: 'Decline Tester', email: 'decline@acme.test', password: 'goodpass1', confirm_password: 'goodpass1' },
-    });
+    await register(declineClient, { name: 'Decline Tester', email: 'decline@acme.test' });
     await declineClient(`/book/${otherWorkshop.id}`, {
       method: 'POST',
       body: { attendee_name: 'Decline Tester', attendee_email: 'decline@acme.test' },
     });
-    const declineBooking = db.prepare('SELECT * FROM bookings WHERE attendee_email = ?').get('decline@acme.test');
+    const declineBooking = bookingBy('decline@acme.test');
     const declineCheckout = await declineClient(`/booking/${declineBooking.id}/checkout`, { method: 'POST', follow: false });
     const declineKey = declineCheckout.location.split('/sandbox-gateway/')[1];
     const declined = await declineClient(`/sandbox-gateway/${declineKey}`, { method: 'POST', body: { action: 'fail' } });
@@ -340,7 +390,7 @@ async function run() {
 
     const retry = await declineClient(`/booking/${declineBooking.id}/checkout`, { method: 'POST', follow: false });
     check('Failed payment can be retried', retry.status === 302 && retry.location.includes('/sandbox-gateway/'));
-    const retriedBooking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(declineBooking.id);
+    const retriedBooking = vault.byId('bookings', declineBooking.id);
     check('Retry issues a fresh transaction id', retriedBooking.tran_id !== declineBooking.tran_id);
 
     const cancelKey = retry.location.split('/sandbox-gateway/')[1];
@@ -362,15 +412,7 @@ async function run() {
     const seatTakers = [];
     for (let i = 1; i <= 3; i++) {
       const c = makeClient();
-      await c('/register', {
-        method: 'POST',
-        body: {
-          name: `Seat Tester ${i}`,
-          email: `seat${i}@acme.test`,
-          password: 'goodpass1',
-          confirm_password: 'goodpass1',
-        },
-      });
+      await register(c, { name: `Seat Tester ${i}`, email: `seat${i}@acme.test` });
       seatTakers.push(c);
     }
 
@@ -413,10 +455,7 @@ async function run() {
     const racers = [];
     for (let i = 1; i <= 5; i++) {
       const c = makeClient();
-      await c('/register', {
-        method: 'POST',
-        body: { name: `Racer ${i}`, email: `race${i}@acme.test`, password: 'goodpass1', confirm_password: 'goodpass1' },
-      });
+      await register(c, { name: `Racer ${i}`, email: `race${i}@acme.test` });
       racers.push(c);
     }
     await Promise.all(
@@ -433,8 +472,9 @@ async function run() {
     check('Concurrent race for the last seat yields exactly one winner', raceSeats === 1, `${raceSeats} winners`);
 
     // ---- Seat hold expiry ----
-    db.prepare("UPDATE bookings SET created_at = datetime('now', '-120 minutes') WHERE workshop_id = ? AND payment_status = 'Pending'")
-      .run(tinyId);
+    for (const b of vault.all('bookings', "workshop_id = ? AND payment_status = 'Pending'", tinyId)) {
+      vault.update('bookings', b.id, { created_at: new Date(Date.now() - 120 * 60000).toISOString() });
+    }
     await guest('/workshops');
     const afterExpiry = db
       .prepare("SELECT COUNT(*) AS c FROM bookings WHERE workshop_id = ? AND payment_status = 'Expired'")
@@ -447,7 +487,7 @@ async function run() {
     check('My-bookings page lists the booking', myBookings.status === 200 && myBookings.text.includes(workshop.title));
 
     const account = await user('/account');
-    check('Account page renders', account.status === 200 && account.text.includes('Remembered devices'));
+    check('Account page renders', account.status === 200 && account.text.includes('Active sessions') && account.text.includes('This device'));
 
     const profileUpdate = await user('/account', {
       method: 'POST',
@@ -457,10 +497,7 @@ async function run() {
 
     // Ownership: another user must not see this booking.
     const nosey = makeClient();
-    await nosey('/register', {
-      method: 'POST',
-      body: { name: 'Nosey Parker', email: 'nosey@acme.test', password: 'goodpass1', confirm_password: 'goodpass1' },
-    });
+    await register(nosey, { name: 'Nosey Parker', email: 'nosey@acme.test' });
     const peek = await nosey(`/booking/${booking.id}/confirmation`, { follow: false });
     check("Other users cannot open someone else's booking",
       peek.status === 302 && peek.location.includes('my-bookings'), `→ ${peek.location}`);
@@ -509,20 +546,15 @@ async function run() {
       const reuse = await makeClient()(`/reset-password/${token}`);
       check('Reset token cannot be reused', reuse.status === 400);
 
-      const newLogin = await makeClient()('/login', {
-        method: 'POST',
-        body: { email: 'buyer@acme.test', password: 'brandnew99' },
-      });
-      check('New password works at login', newLogin.text.includes('Welcome back'));
+      check('Reset signs out every device', (await user('/account', { follow: false })).status === 302);
+      const newLogin = await login(user, 'buyer@acme.test', 'brandnew99', user.secret);
+      check('New password works, and still needs a code', newLogin.text.includes('Welcome back'));
 
       const oldLogin = await makeClient()('/login', {
         method: 'POST',
         body: { email: 'buyer@acme.test', password: 'goodpass1' },
       });
       check('Old password no longer works', oldLogin.text.includes('Invalid email or password'));
-
-      const devicesLeft = db.prepare('SELECT COUNT(*) AS c FROM remember_tokens WHERE user_id = ?').get(dbUser.id).c;
-      check('Reset signs out all remembered devices', devicesLeft === 0, `${devicesLeft} left`);
     }
 
     const badToken = await makeClient()('/reset-password/deadbeef');
@@ -538,10 +570,10 @@ async function run() {
     check('Admin area blocked for normal users', nonAdmin.status === 403, `status ${nonAdmin.status}`);
 
     const admin = makeClient();
-    const adminLogin = await admin('/login', {
-      method: 'POST',
-      body: { email: 'admin@workshops.com', password: 'admin123' },
-    });
+    const adminSetup = await admin('/login', { method: 'POST', body: { email: 'admin@workshops.com', password: 'smoke-admin-1' } });
+    check('Administrator must set up two-step login too', adminSetup.text.includes('Set up two-step login'));
+    admin.secret = adminSetup.text.match(/id="totp-secret"[^>]*>([A-Z2-7]+)</)[1];
+    const adminLogin = await admin('/login/verify', { method: 'POST', body: { code: codeFor(admin.secret) } });
     check('Admin can log in', adminLogin.text.includes('Dashboard'));
 
     const dash = await admin('/admin/dashboard');
@@ -664,6 +696,113 @@ async function run() {
     const badStatus = await admin(`/admin/bookings/${booking.id}/status`, { method: 'POST', body: { payment_status: 'Nonsense' } });
     check('Invalid status value rejected', badStatus.text.includes('not a valid payment status'));
 
+    // ================= REVIEWS + ENQUIRIES =================
+    section('Reviews and enquiries');
+    await admin(`/admin/bookings/${booking.id}/status`, { method: 'POST', body: { payment_status: 'Paid' } });
+    const posted = await user(`/workshops/${workshop.id}/review`, { method: 'POST', body: { rating: '4', comment: 'Zebra-striped slides <script>alert(1)</script>' } });
+    check('A paying customer can post a review', posted.text.includes('has been posted') && posted.text.includes('Zebra-striped'));
+    check('Review text is escaped', !posted.text.includes('<script>alert(1)'));
+    const editedReview = await user(`/workshops/${workshop.id}/review`, { method: 'POST', body: { rating: '5', comment: 'Edited giraffe text' } });
+    check('The review can be edited', editedReview.text.includes('Edited giraffe text') && !editedReview.text.includes('Zebra-striped'));
+    const noBooking = await nosey(`/workshops/${workshop.id}/review`, { method: 'POST', body: { rating: '1', comment: 'Never went' } });
+    check('Someone without a paid booking cannot review', noBooking.text.includes('Only customers with a paid booking'));
+    const review = vault.all('reviews')[0];
+    await admin(`/admin/reviews/${review.id}/toggle`, { method: 'POST' });
+    check('Admin can hide a review', !(await guest(`/workshops/${workshop.id}`)).text.includes('giraffe'));
+    check('Customer cannot moderate reviews', (await user(`/admin/reviews/${review.id}/toggle`, { method: 'POST' })).status === 403);
+
+    await user('/eoi', { method: 'POST', body: { name: 'Rafiq', email: 'buyer@acme.test', workshop_id: workshop.id, message: 'First wording' } });
+    const enquiry = vault.all('eoi_submissions', 'user_id = ?', dbUser.id)[0];
+    const editEnquiry = await user(`/my-enquiries/${enquiry.id}/edit`, { method: 'POST', body: { workshop_id: workshop.id, message: 'Second wording' } });
+    check('Customer can edit their enquiry', editEnquiry.text.includes('Second wording') && !editEnquiry.text.includes('First wording'));
+    await nosey(`/my-enquiries/${enquiry.id}/edit`, { method: 'POST', body: { workshop_id: workshop.id, message: 'Hijacked' } });
+    check("Another customer cannot edit it", vault.byId('eoi_submissions', enquiry.id).message === 'Second wording');
+
+    // ================= ACCOUNTS =================
+    section('Account management');
+    const noseyId = accounts.findByEmail('nosey@acme.test').id;
+    check('Accounts page lists people', (await admin('/admin/users')).text.includes('nosey@acme.test'));
+    check('Customer cannot change roles', (await nosey(`/admin/users/${noseyId}/role`, { method: 'POST' })).status === 403);
+    await admin(`/admin/users/${noseyId}/status`, { method: 'POST' });
+    check('Suspension signs the person out at once', (await nosey('/account', { follow: false })).status === 302);
+    const suspended = await nosey('/login', { method: 'POST', body: { email: 'nosey@acme.test', password: 'goodpass1' } });
+    check('A suspended account cannot log in', suspended.text.includes('suspended'));
+    const ownId = accounts.findByEmail('admin@workshops.com').id;
+    check('Admin cannot suspend themselves', (await admin(`/admin/users/${ownId}/status`, { method: 'POST' })).text.includes('cannot change your own'));
+
+    // ================= SESSIONS =================
+    section('Sessions and forms');
+    const noToken = await user('/account', { method: 'POST', csrf: false, body: { name: 'Forged' } });
+    check('A form without its token is refused', noToken.status === 403);
+    const cookieCheck = await makeClient()('/login');
+    const setCookie = cookieCheck.headers.get('set-cookie') || '';
+    check('Cookie is HttpOnly, Secure and SameSite', /HttpOnly/i.test(setCookie) && /Secure/i.test(setCookie) && /SameSite=Lax/i.test(setCookie));
+    const cookie = user.jar.get('cw_session');
+    check('The raw token is not in the database', !db.prepare('SELECT * FROM sessions').all().some((r) => JSON.stringify(r).includes(cookie.split('.')[0])));
+    const altered = makeClient();
+    altered.jar.set('cw_session', `${cookie.split('.')[0]}.${'0'.repeat(64)}`);
+    check('A cookie with a wrong signature is refused', (await altered('/account', { follow: false })).status === 302);
+    const thief = makeClient();
+    thief.jar.set('cw_session', cookie);
+    const stolen = await thief('/account', { follow: false, headers: { 'user-agent': 'Another browser' } });
+    check('A copied cookie fails in another browser', stolen.status === 302);
+    check('...and the session is revoked', (await user('/account', { follow: false })).status === 302);
+    await login(user, 'buyer@acme.test', 'brandnew99', user.secret);
+
+    const idle = vault.all('sessions', "user_id = ? AND kind = 'full'", dbUser.id);
+    idle.forEach((row) => vault.update('sessions', row.id, { last_seen_at: new Date(Date.now() - 3600000).toISOString() }));
+    check('An idle session expires', (await user('/account', { follow: false })).status === 302);
+    await login(user, 'buyer@acme.test', 'brandnew99', user.secret);
+
+    // ================= ENCRYPTION =================
+    section('Encrypted storage');
+    const PRIVATE = ['Rafiq', 'Nadia', 'acme.test', '01722222222', 'Acme', 'Vegetarian', 'giraffe', 'Second wording', booking.tran_id, 'bKash', user.secret, admin.secret];
+    const dump = () => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+      .map(({ name }) => JSON.stringify(db.prepare(`SELECT * FROM ${name}`).all())).join('\n');
+    const found = PRIVATE.filter((text) => dump().includes(text));
+    check('A full dump of every table shows no private text', found.length === 0, found.join(', '));
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    const files = ['', '-wal'].map((suffix) => (fs.existsSync(dbFile + suffix) ? fs.readFileSync(dbFile + suffix, 'latin1') : '')).join('');
+    const inFile = PRIVATE.filter((text) => files.includes(text));
+    check('The raw database file shows no private text', inFile.length === 0, inFile.join(', '));
+
+    // ================= TAMPERING =================
+    section('Integrity');
+    const clean = await admin('/admin/security');
+    check('All records pass the integrity check', clean.text.includes('passed the integrity check'));
+    const original = db.prepare('SELECT * FROM bookings WHERE id = ?').get(victimBooking.id);
+    const restore = () => db.prepare('UPDATE bookings SET payment_status = ?, sealed = ? WHERE id = ?').run(original.payment_status, original.sealed, original.id);
+    db.prepare("UPDATE bookings SET payment_status = 'Paid' WHERE id = ?").run(original.id);
+    const tampered = await admin(`/admin/bookings/${original.id}`);
+    check('A booking edited to Paid in the database is rejected', tampered.status === 409);
+    check('The security page names the damaged row', (await admin('/admin/security')).text.includes(`bookings #${original.id}`));
+    const blockedRotation = await admin('/admin/security/rotate', { method: 'POST' });
+    check('Rotation refuses to re-sign a damaged row', blockedRotation.text.includes('Rotation stopped'));
+    restore();
+    db.prepare('UPDATE bookings SET sealed = (SELECT sealed FROM bookings WHERE id = ?) WHERE id = ?').run(booking.id, original.id);
+    check('Ciphertext copied from another row is rejected', (await admin(`/admin/bookings/${original.id}`)).status === 409);
+    restore();
+    db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(dbUser.id);
+    check('A role changed in the database gives no access', (await user('/admin/dashboard')).status === 409);
+    db.prepare("UPDATE users SET role = 'user' WHERE id = ?").run(dbUser.id);
+    check('Restored rows verify again', (await admin(`/admin/bookings/${original.id}`)).status === 200);
+
+    // ================= ROTATION =================
+    section('Key rotation');
+    const before = db.prepare('SELECT sealed, email_lookup FROM users WHERE id = ?').get(dbUser.id);
+    const rotated = await admin('/admin/security/rotate', { method: 'POST' });
+    check('Admin can rotate the keys', rotated.text.includes('rows were re-encrypted'));
+    const after = db.prepare('SELECT sealed, email_lookup, enc_version FROM users WHERE id = ?').get(dbUser.id);
+    check('Data is re-encrypted under version 2', after.enc_version === 2 && after.sealed !== before.sealed && after.email_lookup !== before.email_lookup);
+    check('Old secrets are erased', db.prepare("SELECT COUNT(*) AS c FROM crypto_keys WHERE status = 'retired' AND wrapped_secret IS NOT NULL").get().c === 0);
+    check('Bookings still read correctly', (await user(`/booking/${booking.id}/confirmation`)).text.includes(booking.tran_id));
+    check('Login still works', (await login(makeClient(), 'buyer@acme.test', 'brandnew99', user.secret)).text.includes('Welcome back'));
+    const oldMaster = fs.readFileSync(process.env.MASTER_KEY_FILE, 'utf8');
+    keys.rotateMaster();
+    check('Master key can be replaced', fs.readFileSync(process.env.MASTER_KEY_FILE, 'utf8') !== oldMaster && vault.scan().every((t) => !t.damaged.length));
+    const published = await guest('/api/public-keys');
+    check('Public keys are published without secrets', published.text.includes('RSA-2048') && !/wrapped|secret/.test(published.text));
+
     // ================= LOGOUT =================
     section('Session');
     const loggedOut = await user('/logout', { method: 'POST' });
@@ -671,12 +810,18 @@ async function run() {
     const afterLogout = await user('/my-bookings', { follow: false });
     check('Protected page blocked after logout',
       afterLogout.status === 302 && afterLogout.location === '/login', `→ ${afterLogout.location}`);
+    await admin('/admin/security/rotate-session', { method: 'POST' });
+    check('Rotating the session key signs everyone out', (await admin('/admin/dashboard', { follow: false })).status === 302);
+    delete process.env.PBKDF2_ITERATIONS;
+    delete require.cache[require.resolve('../config')];
+    check('Real password hashing uses at least 600,000 rounds', require('../config').auth.pbkdf2Iterations >= 600000);
   } catch (err) {
     failed++;
     failures.push(`Uncaught error: ${err.stack}`);
     console.error('\n\x1b[31mUNCAUGHT ERROR\x1b[0m\n', err);
   } finally {
     server.close();
+    fs.rmSync(keyDir, { recursive: true, force: true });
   }
 
   // ================= SUMMARY =================

@@ -17,6 +17,9 @@
  *
  * Run with:  npm run test:gateways
  */
+process.env.DB_FILE = 'smoke.db';
+process.env.MASTER_KEY_FILE = require('path').join(require('os').tmpdir(), 'cw-gateway-test', 'master.json');
+['', '-wal', '-shm'].forEach((suffix) => require('fs').rmSync(require('path').join(__dirname, '..', 'data', `smoke.db${suffix}`), { force: true }));
 process.env.SSLCZ_STORE_ID = 'corpo6a89104f1a961';
 process.env.SSLCZ_STORE_PASSWORD = 'corpo6a89104f1a961@ssl';
 process.env.BKASH_APP_KEY = '4f6o8c51l1r7m34hfdadileqg';
