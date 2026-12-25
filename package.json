@@ -30,7 +30,7 @@
     "dotenv": "^17.4.2",
     "ejs": "^6.0.1",
     "express": "^5.2.1",
-    "nodemailer": "^9.0.5",
+    "nodemailer": "^11.2.1",
     "qrcode-generator": "^2.0.4"
   },
   "engines": {
