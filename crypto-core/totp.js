@@ -59,4 +59,4 @@ function matchStep(secretBytes, code, now = Date.now()) {
   return null;
 }
 
-module.exports = { base32Encode, base32Decode, codeAt, matchStep, currentStep, STEP_SECONDS };
+module.exports = { base32Encode, base32Decode, codeAt, matchStep, currentStep };

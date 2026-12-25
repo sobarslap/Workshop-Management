@@ -164,4 +164,4 @@ function deviceName(userAgent) {
   return system ? `${browser} on ${system}` : browser;
 }
 
-module.exports = { deviceName, COOKIE, middleware, csrfProtection, start, end, revokeUser, listFor };
+module.exports = { deviceName, middleware, csrfProtection, start, end, revokeUser, listFor };

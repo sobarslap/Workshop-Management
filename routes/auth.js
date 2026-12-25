@@ -62,11 +62,15 @@ router.post('/login', async (req, res) => {
     return res.render('login', { form: { email }, title: 'Log in' });
   };
 
-  const lock = accounts.lockState(email);
-  if (lock.locked) return fail(`Too many failed attempts. Try again in ${lock.minutesLeft} minute(s).`);
+  const failLocked = ({ minutesLeft }) => fail(`Too many failed attempts. Try again in ${minutesLeft} minute(s).`);
+  let lock = accounts.lockState(email);
+  if (lock.locked) return failLocked(lock);
 
   const user = accounts.findByEmail(email);
   const correct = await passwords.verifyPassword(req.body.password, user?.password_hash);
+  // Again, because many guesses sent at once all pass the first check.
+  lock = accounts.lockState(email);
+  if (lock.locked) return failLocked(lock);
   if (!correct) {
     const state = accounts.recordFailure(email);
     if (state.locked) return fail(`Too many failed attempts. This account is locked for ${config.auth.lockoutMinutes} minutes.`);

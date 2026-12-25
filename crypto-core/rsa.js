@@ -109,4 +109,4 @@ function decrypt(ciphertext, privateKey) {
   return Buffer.concat(parts);
 }
 
-module.exports = { generateKeyPair, privateKeyFromPrimes, privateOperation, encrypt, decrypt, E };
+module.exports = { generateKeyPair, privateKeyFromPrimes, privateOperation, encrypt, decrypt };

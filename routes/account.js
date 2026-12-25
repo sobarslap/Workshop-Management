@@ -2,6 +2,7 @@
 const express = require('express');
 const db = require('../db');
 const accounts = require('../services/accounts');
+const bookings = require('../services/bookings');
 const passwords = require('../services/passwords');
 const sessions = require('../services/sessions');
 const vault = require('../services/vault');
@@ -9,8 +10,6 @@ const { requirePermission } = require('../services/permissions');
 
 const router = express.Router();
 const now = () => new Date().toISOString();
-
-const workshopTitles = () => new Map(db.prepare('SELECT id, title FROM workshops').all().map((w) => [w.id, w.title]));
 
 // ---------- Profile ----------
 router.get('/account', requirePermission('profile:own'), (req, res) => {
@@ -43,7 +42,9 @@ router.post('/account/password', requirePermission('profile:own'), async (req, r
   };
   // Shares the login throttle, so an open browser cannot be used to guess the password.
   if (accounts.lockState(req.user.email).locked) return back('error', 'Too many failed attempts. Please try again later.');
-  if (!(await passwords.verifyPassword(current_password, vault.byId('users', req.user.id).password_hash))) {
+  const correct = await passwords.verifyPassword(current_password, vault.byId('users', req.user.id).password_hash);
+  if (accounts.lockState(req.user.email).locked) return back('error', 'Too many failed attempts. Please try again later.');
+  if (!correct) {
     accounts.recordFailure(req.user.email);
     return back('error', 'Your current password is not correct.');
   }
@@ -73,7 +74,7 @@ router.post('/account/sessions/:id/revoke', requirePermission('profile:own'), (r
 const ownEnquiry = (req) => vault.get('eoi_submissions', 'id = ? AND user_id = ?', req.params.id, req.user.id);
 
 router.get('/my-enquiries', requirePermission('enquiry:own'), (req, res) => {
-  const titles = workshopTitles();
+  const titles = bookings.workshopTitles();
   const enquiries = vault
     .all('eoi_submissions', 'user_id = ? ORDER BY id DESC', req.user.id)
     .map((e) => ({ ...e, workshop_title: titles.get(e.workshop_id) }));

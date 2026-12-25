@@ -47,6 +47,8 @@ const getWorkshop = (id) => db.prepare(`${WORKSHOP_SELECT} WHERE w.id = ?`).get(
 const relatedWorkshops = (id) =>
   db.prepare(`${WORKSHOP_SELECT} WHERE w.status = 'active' AND w.id <> ? ORDER BY w.workshop_date LIMIT 3`).all(id);
 
+const workshopTitles = () => new Map(db.prepare('SELECT id, title FROM workshops').all().map((w) => [w.id, w.title]));
+
 /** Adds the workshop's public details to a decrypted booking. */
 function withWorkshop(booking) {
   if (!booking) return null;
@@ -73,6 +75,8 @@ function reserveSeat(workshopId, userId, attendee, gateway) {
   return vault.transaction(() => {
     const workshop = db.prepare("SELECT * FROM workshops WHERE id = ? AND status = 'active'").get(workshopId);
     if (!workshop) return { ok: false, reason: 'That workshop is no longer available.' };
+    const existing = activeFor(userId, workshopId); // a double click must not take two seats
+    if (existing) return { ok: true, bookingId: existing.id, created: false };
     if (seatsTaken(workshopId) >= workshop.capacity) {
       return { ok: false, reason: 'Sorry — this workshop filled up while you were booking.' };
     }
@@ -83,11 +87,11 @@ function reserveSeat(workshopId, userId, attendee, gateway) {
       amount: Number(workshop.price), currency: config.currency, gateway,
       tran_id: helpers.generateTranId(), public_token: helpers.generateToken(),
     });
-    return { ok: true, bookingId };
+    return { ok: true, bookingId, created: true };
   });
 }
 
 module.exports = {
-  HOLDING, releaseExpiredHolds, seatsTaken, listActiveWorkshops, listAllWorkshops, getWorkshop, relatedWorkshops,
+  releaseExpiredHolds, workshopTitles, seatsTaken, listActiveWorkshops, listAllWorkshops, getWorkshop, relatedWorkshops,
   byId, byTranId, byPaymentId, forUser, holding, activeFor, update, reserveSeat,
 };

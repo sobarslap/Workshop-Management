@@ -41,6 +41,8 @@ const app = require('../server');
 const { totp } = require('../crypto-core');
 const accounts = require('../services/accounts');
 const keys = require('../services/keys');
+const passwords = require('../services/passwords');
+const payments = require('../services/payments');
 const vault = require('../services/vault');
 const BASE = process.env.BASE_URL;
 
@@ -133,7 +135,7 @@ async function register(client, fields) {
 /** Both login steps. Codes work once, so the replay marker is cleared to allow several logins in one test run. */
 async function login(client, email, password, secret) {
   const first = await client('/login', { method: 'POST', body: { email, password } });
-  if (!first.text.includes('6-digit code')) return first;
+  if (!first.text.includes('Enter your code')) return first;
   vault.update('users', accounts.findByEmail(email).id, { totp_last_step: 0 });
   return client('/login/verify', { method: 'POST', body: { code: codeFor(secret) } });
 }
@@ -244,6 +246,22 @@ async function run() {
       lockMessage = res.text;
     }
     check('Account locks after repeated failed logins', lockMessage.includes('locked') || lockMessage.includes('Too many'));
+    accounts.clearFailures('buyer@acme.test');
+
+    // The right password hidden behind a burst of wrong ones, all sent before the first is checked.
+    const burst = await Promise.all(Array.from({ length: 9 }, () => makeClient()).map(async (c) => {
+      await c('/login');
+      return c;
+    }));
+    const { verifyPassword } = passwords;
+    passwords.verifyPassword = async (password, hash) => { // the right guess finishes last
+      await new Promise((resolve) => setTimeout(resolve, password === 'goodpass1' ? 300 : 100));
+      return verifyPassword(password, hash);
+    };
+    const answers = await Promise.all(burst.map((c, i) =>
+      c('/login', { method: 'POST', body: { email: 'buyer@acme.test', password: i === 8 ? 'goodpass1' : 'wrong-password' } })));
+    passwords.verifyPassword = verifyPassword;
+    check('A burst of simultaneous guesses cannot slip past the lock', !answers.some((r) => r.text.includes('Enter your code')));
     accounts.clearFailures('buyer@acme.test');
 
     // ================= TWO-STEP LOGIN =================
@@ -371,6 +389,42 @@ async function run() {
       check(`A stranger cannot ${outcome} someone's payment`,
         res.status === 400 && vault.byId('bookings', victimBooking.id).payment_status === 'Pending');
     }
+
+    // The browser redirect and the gateway's own notification often arrive together.
+    const pairClient = makeClient();
+    await register(pairClient, { name: 'Pair Tester', email: 'pair@acme.test' });
+    const pairForm = { method: 'POST', body: { attendee_name: 'Pair Tester', attendee_email: 'pair@acme.test' } };
+    await pairClient(`/book/${otherWorkshop.id}`, pairForm);
+    await pairClient(`/book/${otherWorkshop.id}`, pairForm);
+    check('Submitting the booking form twice holds one seat',
+      vault.all('bookings').filter((b) => b.attendee_email === 'pair@acme.test').length === 1);
+    const pair = bookingBy('pair@acme.test');
+    const pairCheckout = await pairClient(`/booking/${pair.id}/checkout`, { method: 'POST', follow: false });
+    const paidReturn = await pairClient(pairCheckout.location, { method: 'POST', body: { action: 'pay', method: 'Visa' }, follow: false });
+    const { verify } = payments;
+    payments.verify = async (args) => {
+      const result = await verify(args);
+      await new Promise((resolve) => setTimeout(resolve, 100)); // a real gateway takes time to answer
+      return result;
+    };
+    await Promise.all([
+      pairClient(paidReturn.location, { follow: false }),
+      makeClient()(paidReturn.location.replace('/payment/success', '/payment/ipn'), { method: 'POST', csrf: false }),
+    ]);
+    payments.verify = verify;
+    check('Redirect and notification together record one payment',
+      vault.all('payment_events', "booking_id = ? AND event = 'payment.paid'", pair.id).length === 1 &&
+        vault.byId('bookings', pair.id).payment_status === 'Paid');
+    vault.update('bookings', pair.id, { payment_status: 'Refunded' });
+    for (const outcome of ['success', 'cancel']) {
+      await pairClient(paidReturn.location.replace('/payment/success', `/payment/${outcome}`), { follow: false });
+      check(`Replaying an old ${outcome} link does not change a refund`, vault.byId('bookings', pair.id).payment_status === 'Refunded');
+    }
+
+    const pastId = Number(db.prepare("INSERT INTO workshops (title, description, workshop_date, capacity, price) VALUES ('Past', 'x', '2020-01-01', 5, 100)").run().lastInsertRowid);
+    await pairClient(`/book/${pastId}`, pairForm);
+    check('A workshop in the past cannot be booked', !vault.all('bookings', 'workshop_id = ?', pastId).length);
+    db.prepare('DELETE FROM workshops WHERE id = ?').run(pastId);
 
     // ================= PAYMENT: DECLINE + CANCEL =================
     section('Payment — decline and cancel paths');

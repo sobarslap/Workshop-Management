@@ -75,9 +75,7 @@ module.exports = {
     timeoutMs: num(process.env.BKASH_TIMEOUT_MS, 20000),
   },
 
-  // The master key stays outside the database. MASTER_KEY (base64) suits hosts
-  // without a private disk; otherwise it is read from this file.
-  masterKey: process.env.MASTER_KEY || '',
+  // Kept outside the database that it unlocks.
   masterKeyFile: process.env.MASTER_KEY_FILE || path.join(__dirname, 'keys', 'master.json'),
 
   admin: {

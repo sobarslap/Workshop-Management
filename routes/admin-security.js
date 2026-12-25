@@ -1,7 +1,7 @@
 /** Administrator pages for accounts, review moderation, keys and integrity. */
 const express = require('express');
-const db = require('../db');
 const accounts = require('../services/accounts');
+const bookings = require('../services/bookings');
 const keys = require('../services/keys');
 const sessions = require('../services/sessions');
 const vault = require('../services/vault');
@@ -51,7 +51,7 @@ accountAction('reset-2fa', (user) => {
 
 // ---------- Reviews ----------
 router.get('/admin/reviews', requirePermission('review:moderate'), (req, res) => {
-  const titles = new Map(db.prepare('SELECT id, title FROM workshops').all().map((w) => [w.id, w.title]));
+  const titles = bookings.workshopTitles();
   const people = new Map(vault.all('users').map((u) => [u.id, u]));
   const reviews = vault.all('reviews', '1 = 1 ORDER BY id DESC').map((r) => ({
     ...r, workshop_title: titles.get(r.workshop_id), author: people.get(r.user_id)?.name || 'Unknown', author_email: people.get(r.user_id)?.email || '',

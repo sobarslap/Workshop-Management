@@ -164,9 +164,10 @@ app.get('/', (req, res) => {
 // FEATURE 1 — EXPRESSION OF INTEREST
 // ============================================================================
 app.get('/eoi', (req, res) => {
+  const { name, email, phone, company } = req.user ? vault.byId('users', req.user.id) : {};
   res.render('eoi', {
     workshops: bookings.listActiveWorkshops(),
-    form: { ...(req.user ? vault.byId('users', req.user.id) : {}), workshop_id: req.query.workshop_id || '' },
+    form: { name, email, phone, company, workshop_id: req.query.workshop_id || '' },
     title: 'Express your interest',
   });
 });
@@ -305,7 +306,7 @@ app.get('/book/:workshopId', requirePermission('booking:own'), (req, res) => {
 app.post('/book/:workshopId', requirePermission('booking:own'), (req, res) => {
   bookings.releaseExpiredHolds();
   const workshop = bookings.getWorkshop(req.params.workshopId);
-  if (!workshop || workshop.status !== 'active') {
+  if (!workshop || workshop.status !== 'active' || helpers.isPast(workshop.workshop_date)) {
     req.flash('error', 'That workshop is no longer available.');
     return res.redirect('/workshops');
   }
@@ -334,7 +335,7 @@ app.post('/book/:workshopId', requirePermission('booking:own'), (req, res) => {
     return res.redirect(`/workshops/${workshop.id}`);
   }
 
-  payments.logEvent(result.bookingId, 'booking.created', `Seat held for ${config.seatHoldMinutes} minutes`);
+  if (result.created) payments.logEvent(result.bookingId, 'booking.created', `Seat held for ${config.seatHoldMinutes} minutes`);
   res.redirect(`/booking/${result.bookingId}/pay`);
 });
 
@@ -357,7 +358,7 @@ app.post('/booking/:bookingId/checkout', requirePermission('booking:own'), ownBo
   if (booking.payment_status !== 'Pending') {
     bookings.releaseExpiredHolds();
     const workshop = bookings.getWorkshop(booking.workshop_id);
-    if (!workshop || workshop.status !== 'active' || workshop.seats_remaining <= 0) {
+    if (!workshop || workshop.status !== 'active' || helpers.isPast(workshop.workshop_date) || workshop.seats_remaining <= 0) {
       req.flash('error', 'This workshop is no longer available to book.');
       return res.redirect('/workshops');
     }
@@ -487,6 +488,9 @@ const ARCHIVED = ['status', 'tran_id', 'val_id', 'bank_tran_id', 'card_type', 'a
   'paymentID', 'trxID', 'transactionStatus', 'merchantInvoiceNumber', 'statusMessage'];
 const summarise = (raw) => Object.fromEntries(ARCHIVED.filter((k) => raw?.[k] != null).map((k) => [k, String(raw[k]).slice(0, 120)]));
 
+// Finished for good: replaying an old callback must not turn a refund back into a payment.
+const SETTLED = ['Paid', 'Refunded'];
+
 async function handleGatewayReturn(req, res, outcome, booking, payload) {
   if (!booking) {
     console.warn(`[PAY] ${outcome} callback could not be matched to a booking`);
@@ -509,7 +513,7 @@ async function handleGatewayReturn(req, res, outcome, booking, payload) {
   // ----- customer bailed out or the gateway declined -----
   if (outcome === 'cancel' || outcome === 'fail') {
     if (!trusted) return refuse();
-    if (booking.payment_status !== 'Paid') {
+    if (!SETTLED.includes(booking.payment_status)) {
       bookings.update(booking.id, {
         payment_status: outcome === 'cancel' ? 'Cancelled' : 'Failed',
         payment_note:
@@ -523,85 +527,90 @@ async function handleGatewayReturn(req, res, outcome, booking, payload) {
   }
 
   // ----- success claimed; verify it before believing it -----
-  if (booking.payment_status === 'Paid') {
+  if (SETTLED.includes(booking.payment_status)) {
     // The private link goes only to a caller from this checkout. Anyone else has to log in.
     return res.redirect(`/booking/${booking.id}/confirmation${trusted ? `?t=${booking.public_token}` : ''}`);
   }
 
   try {
-    const check = await payments.verify({ booking, payload });
-
-    if (!check.ok) {
-      if (!trusted) return refuse();
-      console.warn(`[PAY] Verification rejected for ${booking.tran_id}: ${check.reason}`);
-      bookings.update(booking.id, {
-        payment_status: 'Failed',
-        payment_note: `Verification failed — ${check.reason}`,
-        val_id: payload.val_id || null,
-      });
-      payments.logEvent(booking.id, 'payment.verification_failed', check.reason, summarise(check.raw));
-      return res.redirect(`/booking/${booking.id}/payment-result?t=${booking.public_token}`);
-    }
-
-    // Overselling guard: if the seat count somehow passed capacity while this
-    // customer was at the gateway, keep the payment but flag it for an admin
-    // rather than silently refusing money that has already moved.
-    const workshop = db.prepare('SELECT * FROM workshops WHERE id = ?').get(booking.workshop_id);
-    const paidSeats = db
-      .prepare("SELECT COUNT(*) AS c FROM bookings WHERE workshop_id = ? AND payment_status = 'Paid'")
-      .get(workshop.id).c;
-    const oversold = paidSeats >= workshop.capacity;
-
-    bookings.update(booking.id, {
-      payment_status: 'Paid',
-      paid_at: new Date().toISOString(),
-      val_id: check.details.val_id || null,
-      bank_tran_id: check.details.bank_tran_id || null,
-      card_type: check.details.card_type || null,
-      payment_note: oversold ? 'Paid, but capacity was already reached — needs admin review.' : null,
-    });
-    payments.logEvent(booking.id, 'payment.paid', check.details.bank_tran_id, summarise(check.raw));
-
-    const updated = bookings.byId(booking.id);
-    console.log(`[PAY] Payment verified for ${updated.tran_id} (${updated.card_type || 'unknown method'})`);
-    await sendBookingConfirmation(updated);
-
-    return res.redirect(`/booking/${updated.id}/confirmation?t=${updated.public_token}`);
+    const result = await confirmPayment(booking, payload, trusted);
+    if (!result) return refuse();
+    const page = result.payment_status === 'Paid' ? 'confirmation' : 'payment-result';
+    return res.redirect(`/booking/${booking.id}/${page}?t=${booking.public_token}`);
   } catch (err) {
     // The verification call itself failed (network, credentials). We must not
     // trust the redirect on its own, so the booking stays Pending for an admin.
     console.error('[PAY] Verification request failed:', err.message);
     if (!trusted) return refuse();
-    bookings.update(booking.id, {
-      payment_note: `Awaiting verification — the check could not be completed: ${err.message}`,
-      val_id: payload.val_id || null,
-    });
+    if (!SETTLED.includes(bookings.byId(booking.id).payment_status)) {
+      bookings.update(booking.id, {
+        payment_note: `Awaiting verification — the check could not be completed: ${err.message}`,
+        val_id: payload.val_id || null,
+      });
+    }
     payments.logEvent(booking.id, 'payment.verification_error', err.message, summarise(payload));
     return res.redirect(`/booking/${booking.id}/payment-result?t=${booking.public_token}&pending=1`);
   }
+}
+
+/**
+ * Verifies a claimed success with the gateway and records the outcome. Returns
+ * the booking afterwards, or null when a stranger's claim proved false.
+ */
+async function confirmPayment(booking, payload, trusted) {
+  const check = await payments.verify({ booking, payload });
+
+  // The browser redirect and the IPN can both arrive while the gateway answers.
+  const current = bookings.byId(booking.id);
+  if (SETTLED.includes(current.payment_status)) return current;
+
+  if (!check.ok) {
+    if (!trusted) return null;
+    console.warn(`[PAY] Verification rejected for ${booking.tran_id}: ${check.reason}`);
+    bookings.update(booking.id, {
+      payment_status: 'Failed',
+      payment_note: `Verification failed — ${check.reason}`,
+      val_id: payload.val_id || null,
+    });
+    payments.logEvent(booking.id, 'payment.verification_failed', check.reason, summarise(check.raw));
+    return bookings.byId(booking.id);
+  }
+
+  // Overselling guard: if the seat count somehow passed capacity while this
+  // customer was at the gateway, keep the payment but flag it for an admin
+  // rather than silently refusing money that has already moved.
+  const { paid_count, capacity } = bookings.getWorkshop(booking.workshop_id);
+  bookings.update(booking.id, {
+    payment_status: 'Paid',
+    paid_at: new Date().toISOString(),
+    val_id: check.details.val_id || null,
+    bank_tran_id: check.details.bank_tran_id || null,
+    card_type: check.details.card_type || null,
+    payment_note: paid_count >= capacity ? 'Paid, but capacity was already reached — needs admin review.' : null,
+  });
+  payments.logEvent(booking.id, 'payment.paid', check.details.bank_tran_id, summarise(check.raw));
+
+  const updated = bookings.byId(booking.id);
+  console.log(`[PAY] Payment verified for ${updated.tran_id} (${updated.card_type || 'unknown method'})`);
+  await sendBookingConfirmation(updated);
+  return updated;
 }
 
 function payloadOf(req) {
   return { ...req.query, ...req.body };
 }
 
-app.all('/payment/success', (req, res) => {
-  const payload = payloadOf(req);
-  return handleGatewayReturn(req, res, 'success', payload.tran_id ? bookings.byTranId(payload.tran_id) : null, payload);
-});
-app.all('/payment/fail', (req, res) => {
-  const payload = payloadOf(req);
-  return handleGatewayReturn(req, res, 'fail', payload.tran_id ? bookings.byTranId(payload.tran_id) : null, payload);
-});
-app.all('/payment/cancel', (req, res) => {
-  const payload = payloadOf(req);
-  return handleGatewayReturn(req, res, 'cancel', payload.tran_id ? bookings.byTranId(payload.tran_id) : null, payload);
-});
+for (const outcome of ['success', 'fail', 'cancel']) {
+  app.all(`/payment/${outcome}`, (req, res) => {
+    const payload = payloadOf(req);
+    return handleGatewayReturn(req, res, outcome, bookings.byTranId(payload.tran_id), payload);
+  });
+}
 
 // bKash returns to a single callbackURL and puts the result in ?status=
 app.all('/payment/bkash/callback', (req, res) => {
   const payload = payloadOf(req);
-  const booking = payload.paymentID ? bookings.byPaymentId(payload.paymentID) : null;
+  const booking = bookings.byPaymentId(payload.paymentID);
   const status = String(payload.status || '').toLowerCase();
   const outcome = status === 'cancel' ? 'cancel' : status === 'failure' ? 'fail' : 'success';
   return handleGatewayReturn(req, res, outcome, booking, payload);
@@ -611,11 +620,7 @@ app.all('/payment/bkash/callback', (req, res) => {
 // publicly reachable BASE_URL (an ngrok tunnel, for example) to actually fire.
 app.post('/payment/ipn', async (req, res) => {
   const payload = payloadOf(req);
-  const booking = payload.tran_id
-    ? bookings.byTranId(payload.tran_id)
-    : payload.paymentID
-      ? bookings.byPaymentId(payload.paymentID)
-      : null;
+  const booking = bookings.byTranId(payload.tran_id) || bookings.byPaymentId(payload.paymentID);
 
   if (!booking) return res.status(404).send('Unknown transaction');
 
@@ -623,28 +628,10 @@ app.post('/payment/ipn', async (req, res) => {
   const trusted = isOurCheckout(booking, payload);
   if (trusted) payments.logEvent(booking.id, 'payment.ipn', payload.status, summarise(payload));
 
-  if (booking.payment_status === 'Paid') return res.send('Already processed');
+  if (SETTLED.includes(booking.payment_status)) return res.send('Already processed');
 
   try {
-    const check = await payments.verify({ booking, payload });
-    if (check.ok) {
-      bookings.update(booking.id, {
-        payment_status: 'Paid',
-        paid_at: new Date().toISOString(),
-        val_id: check.details.val_id || null,
-        bank_tran_id: check.details.bank_tran_id || null,
-        card_type: check.details.card_type || null,
-        payment_note: 'Confirmed via IPN.',
-      });
-      payments.logEvent(booking.id, 'payment.paid', 'via IPN', summarise(check.raw));
-      await sendBookingConfirmation(bookings.byId(booking.id));
-    } else if (trusted) {
-      bookings.update(booking.id, {
-        payment_status: 'Failed',
-        payment_note: `IPN verification failed — ${check.reason}`,
-      });
-      payments.logEvent(booking.id, 'payment.verification_failed', check.reason, summarise(check.raw));
-    }
+    await confirmPayment(booking, payload, trusted);
   } catch (err) {
     console.error('[IPN] Verification failed:', err.message);
     return res.status(500).send('Validation error');
@@ -755,7 +742,7 @@ function adminBookings(filters) {
 }
 
 function adminEnquiries() {
-  const titles = new Map(db.prepare('SELECT id, title FROM workshops').all().map((w) => [w.id, w.title]));
+  const titles = bookings.workshopTitles();
   return vault.all('eoi_submissions', '1 = 1 ORDER BY id DESC').map((e) => ({ ...e, workshop_title: titles.get(e.workshop_id) }));
 }
 
@@ -763,6 +750,13 @@ function adminEnquiries() {
 function csvCell(value) {
   const text = String(value ?? '');
   return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+}
+
+function sendCsv(res, filename, header, rows) {
+  const lines = [header.join(','), ...rows.map((cells) => cells.map(csvCell).join(','))];
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send(`\uFEFF${lines.join('\n')}`); // BOM so Excel reads UTF-8 correctly
 }
 
 function readFilters(req) {
@@ -835,22 +829,11 @@ app.get('/admin/bookings.csv', requirePermission('booking:manage'), (req, res) =
     'Workshop', 'Date', 'Amount', 'Currency', 'Payment Status', 'Gateway',
     'Bank Transaction ID', 'Paid At', 'Booked At',
   ];
-  const csv = [
-    header.join(','),
-    ...rows.map((b) =>
-      [
-        b.id, b.tran_id, b.attendee_name || b.user_name, b.attendee_email || b.user_email,
-        b.attendee_phone, b.attendee_company, b.title, b.workshop_date, b.amount,
-        b.currency, b.payment_status, b.gateway, b.bank_tran_id, b.paid_at, b.created_at,
-      ]
-        .map(csvCell)
-        .join(',')
-    ),
-  ].join('\n');
-
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="workshop-registrations.csv"');
-  res.send('\uFEFF' + csv); // BOM so Excel reads UTF-8 correctly
+  sendCsv(res, 'workshop-registrations.csv', header, rows.map((b) => [
+    b.id, b.tran_id, b.attendee_name || b.user_name, b.attendee_email || b.user_email,
+    b.attendee_phone, b.attendee_company, b.title, b.workshop_date, b.amount,
+    b.currency, b.payment_status, b.gateway, b.bank_tran_id, b.paid_at, b.created_at,
+  ]));
 });
 
 app.post('/admin/bookings/:id/status', requirePermission('booking:manage'), async (req, res) => {
@@ -934,17 +917,9 @@ app.post('/admin/eoi/:id/status', requirePermission('enquiry:manage'), (req, res
 });
 
 app.get('/admin/eoi.csv', requirePermission('enquiry:manage'), (req, res) => {
-  const rows = adminEnquiries();
-  const csv = [
-    ['ID', 'Name', 'Company', 'Email', 'Phone', 'Workshop', 'Message', 'Status', 'Submitted'].join(','),
-    ...rows.map((r) =>
-      [r.id, r.name, r.company, r.email, r.phone, r.workshop_title, r.message, r.status, r.created_at].map(csvCell).join(',')
-    ),
-  ].join('\n');
-
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="expressions-of-interest.csv"');
-  res.send('\uFEFF' + csv);
+  const header = ['ID', 'Name', 'Company', 'Email', 'Phone', 'Workshop', 'Message', 'Status', 'Submitted'];
+  sendCsv(res, 'expressions-of-interest.csv', header, adminEnquiries().map((r) =>
+    [r.id, r.name, r.company, r.email, r.phone, r.workshop_title, r.message, r.status, r.created_at]));
 });
 
 // ---------- Workshop CRUD ----------
@@ -1063,19 +1038,10 @@ app.get('/admin/workshops/:id/attendees.csv', requirePermission('booking:manage'
 
   const rows = bookings.holding(workshop.id).sort((a, b) => a.attendee_name.localeCompare(b.attendee_name));
 
-  const csv = [
-    ['Attendee', 'Email', 'Phone', 'Company', 'Payment Status', 'Reference', 'Notes'].join(','),
-    ...rows.map((b) =>
-      [b.attendee_name, b.attendee_email, b.attendee_phone, b.attendee_company, b.payment_status, b.tran_id, b.attendee_notes]
-        .map(csvCell)
-        .join(',')
-    ),
-  ].join('\n');
-
   const slug = workshop.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="attendees-${slug}-${workshop.workshop_date}.csv"`);
-  res.send('\uFEFF' + csv);
+  const header = ['Attendee', 'Email', 'Phone', 'Company', 'Payment Status', 'Reference', 'Notes'];
+  sendCsv(res, `attendees-${slug}-${workshop.workshop_date}.csv`, header, rows.map((b) =>
+    [b.attendee_name, b.attendee_email, b.attendee_phone, b.attendee_company, b.payment_status, b.tran_id, b.attendee_notes]));
 });
 
 // ============================================================================

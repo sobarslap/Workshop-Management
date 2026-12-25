@@ -47,10 +47,6 @@ function writeMasterFile(content) {
 }
 
 function loadMaster() {
-  if (config.masterKey) {
-    master = parseMaster(JSON.parse(Buffer.from(config.masterKey, 'base64').toString('utf8')));
-    return;
-  }
   if (fs.existsSync(config.masterKeyFile)) {
     const content = JSON.parse(fs.readFileSync(config.masterKeyFile, 'utf8'));
     master = parseMaster(content.current);
@@ -172,7 +168,6 @@ function rewrapAll(from, to) {
 
 /** The file holds both master keys until every row is rewrapped, so a crash loses nothing. */
 function rotateMaster() {
-  if (config.masterKey) throw new Error('The master key comes from MASTER_KEY. Rotate it with a key file instead.');
   const next = generateMaster();
   writeMasterFile({ current: next.json, previous: master.json });
   rewrapAll(master, next);

@@ -59,7 +59,7 @@ app, such as Google Authenticator, and type the 6-digit code.
 | `npm test` | Runs all three suites, no network needed |
 | `npm run test:crypto` | Algorithms against published test vectors (31 checks) |
 | `npm run test:gateways` | Gateway adapter tests (68 checks) |
-| `npm run smoke` | End-to-end journeys and attacks (163 checks) |
+| `npm run smoke` | End-to-end journeys and attacks (169 checks) |
 
 ---
 
@@ -122,7 +122,8 @@ directly, for example to mark a booking `Paid`, the app refuses that row and
 HMAC of the address, so the address itself is never stored in readable form.
 
 Public catalogue data (workshop titles, dates, prices) is not encrypted because
-the site shows it to everyone. Row ids, dates and statuses stay readable so the
+the site shows it to everyone, and it carries no tag either: a workshop price
+edited in the database is not detected. Row ids, dates and statuses stay readable so the
 database can count seats; the tag still protects them.
 
 ### Keys
@@ -313,7 +314,7 @@ will not work. Render, Railway and Fly.io all suit it.
 
 1. Set `BASE_URL` to the deployed URL — payment gateways redirect back to it.
 2. Mount a persistent disk at `data/`, or the database resets on each deploy.
-3. Keep the master key: mount `keys/` too, or set `MASTER_KEY` (see `.env.example`).
+3. Mount a persistent disk at `keys/` too, or the data cannot be decrypted.
 4. Start command: `npm start`.
 
 ### Going live with a real gateway
