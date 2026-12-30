@@ -4,7 +4,7 @@
  * Prefers `better-sqlite3` when it is installed and built. If it is not
  * available — commonly on Windows, where it needs Visual Studio build tools and
  * a Windows SDK to compile — it falls back to `node:sqlite`, the SQLite driver
- * built into Node 22.5+ (stable from Node 24). No compiler required.
+ * built into Node 22.13+ (stable from Node 24). No compiler required.
  *
  * Both drivers expose the same small surface used by this app:
  *   db.exec(sql)
@@ -30,7 +30,7 @@ try {
       `No SQLite driver available.\n\n` +
         `  - better-sqlite3 is not installed or failed to build\n` +
         `  - node:sqlite is not available in Node ${version}\n\n` +
-        `Fix by either upgrading to Node 22.5 or newer (recommended — no compiler needed),\n` +
+        `Fix by either upgrading to Node 22.13 or newer (recommended — no compiler needed),\n` +
         `or installing the Visual Studio build tools so better-sqlite3 can compile.\n`
     );
   }

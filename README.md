@@ -15,24 +15,47 @@ Built with Node.js, Express 5, EJS and SQLite. No build step, no bundler.
 
 ## Quick start
 
+You need [Git](https://git-scm.com/downloads), [Node.js 24](https://nodejs.org)
+and an authenticator app on your phone, such as Google Authenticator.
+
 ```bash
+git clone -b cse447-security https://github.com/sobarslap/Workshop-Management.git
+cd Workshop-Management
 npm install
 npm start
 ```
 
-Open <http://localhost:3000>.
+1. The first start prints the administrator password **once**, in the terminal.
+   Copy it.
+2. Open <http://localhost:3000>.
+3. Log in as `admin@workshops.com` with that password, or register as a customer.
+4. Scan the QR code with the authenticator app and type the 6-digit code.
 
-No API keys and no database server are required. The app ships with a built-in
-payment gateway. On first start it creates `keys/master.json` and prints the
-administrator password **once**, in the terminal.
+No `.env` file, API key or database server is needed. Every copy creates its own
+empty database and its own keys. Payments use the built-in test checkout, and
+emails are off until you configure them in `.env` (see `.env.example`).
 
-> **Back up `keys/master.json`.** Without it the database cannot be decrypted.
-
-Optional, but recommended before a demo:
+To add demo customers, bookings, reviews and enquiries, stop the server with
+Ctrl+C, then:
 
 ```bash
-npm run seed      # loads demo customers, bookings, reviews and enquiries
+npm run seed
+npm start
 ```
+
+> **Keep `keys/master.json`.** Without it that copy's database cannot be decrypted.
+> Never commit it.
+
+### If something goes wrong
+
+| Problem | Fix |
+|---|---|
+| Lost the administrator password | `npm run reset-db` erases the data and prints a new one |
+| Lost the phone or the authenticator entry | Stop the server, then `npm run reset-2fa -- admin@workshops.com` |
+| Codes are refused | Turn on automatic time on both the phone and the computer |
+| Port 3000 is in use | Copy `.env.example` to `.env` and change `PORT` and `BASE_URL` |
+| `No SQLite driver available` | Install Node.js 24 |
+| `npm install` stops with `EEXIST` in `npm-cache` | `npm install --cache ./.npm-cache` |
 
 ### Accounts
 
@@ -63,7 +86,7 @@ app, such as Google Authenticator, and type the 6-digit code.
 
 ---
 
-## Requirements coverage
+## Booking platform features
 
 | # | Requirement | Where it lives |
 |---|---|---|
@@ -99,6 +122,7 @@ seat-hold expiry.
 | Create, view and edit posts, all encrypted | Reviews and enquiries: `routes/account.js`; workshop listings: `server.js` (ECC) |
 | Customers view and edit only their own bookings | `ownBooking` and `/booking/:id/edit` in `server.js` |
 | View and update profile, encrypted | `/account` |
+| All critical data, including keys, encrypted in the database | See [How data is stored](#how-data-is-stored) |
 | MAC integrity check on stored data | HMAC-SHA256 tag on every row: `services/vault.js` |
 | Only asymmetric encryption | RSA and EC-ElGamal; there is no symmetric cipher in the project |
 | Two asymmetric algorithms for different parts | RSA: identities and key wrapping. ECC: workshops, bookings, payments, posts, sessions |
@@ -313,8 +337,8 @@ corporate-workshops/
 ### Database driver
 
 `sqlite.js` prefers `better-sqlite3` and falls back to `node:sqlite`, built into
-Node 22.5+. That fallback matters on Windows, where `better-sqlite3` needs
-Visual Studio build tools to compile. **Node 22.5 or newer is required.**
+Node 22.13+. That fallback matters on Windows, where `better-sqlite3` needs
+Visual Studio build tools to compile. **Use Node 24; 22.13 is the minimum.**
 
 ---
 

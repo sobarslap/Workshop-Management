@@ -8,3 +8,4 @@ data/outbox/
 .DS_Store
 
 keys/
+.npm-cache/
