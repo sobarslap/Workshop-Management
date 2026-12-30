@@ -151,7 +151,7 @@ app.get('/', (req, res) => {
   const stats = {
     upcoming: workshops.length,
     seats: workshops.reduce((sum, w) => sum + Math.max(0, w.seats_remaining), 0),
-    delivered: db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE payment_status = 'Paid'").get().c,
+    delivered: bookings.all().filter((b) => b.payment_status === 'Paid').length,
   };
   res.render('home', {
     workshops: workshops.slice(0, 3),
@@ -183,7 +183,7 @@ app.post('/eoi', async (req, res) => {
   if (!name || !email || !workshop_id) return fail('Name, email and a workshop of interest are all required.');
   if (!accounts.isEmail(email.trim())) return fail('Please enter a valid email address.');
 
-  const workshop = db.prepare('SELECT * FROM workshops WHERE id = ?').get(workshop_id);
+  const workshop = vault.byId('workshops', workshop_id);
   if (!workshop) return fail('Please choose a workshop from the list.');
 
   vault.insert('eoi_submissions', {
@@ -224,6 +224,7 @@ app.get('/workshops', (req, res) => {
     sort: req.query.sort || 'date',
   };
 
+  const levels = [...new Set(workshops.map((w) => w.level).filter(Boolean))].sort();
   if (filters.q) {
     const needle = filters.q.toLowerCase();
     workshops = workshops.filter((w) =>
@@ -241,11 +242,6 @@ app.get('/workshops', (req, res) => {
   if (filters.sort === 'price-asc') workshops.sort((a, b) => a.price - b.price);
   else if (filters.sort === 'price-desc') workshops.sort((a, b) => b.price - a.price);
   else if (filters.sort === 'seats') workshops.sort((a, b) => b.seats_remaining - a.seats_remaining);
-
-  const levels = db
-    .prepare("SELECT DISTINCT level FROM workshops WHERE status = 'active' AND level IS NOT NULL AND level <> '' ORDER BY level")
-    .all()
-    .map((r) => r.level);
 
   res.render('workshops', { workshops, filters, levels, title: 'Upcoming workshops' });
 });
@@ -299,8 +295,22 @@ app.get('/book/:workshopId', requirePermission('booking:own'), (req, res) => {
   }
 
   const { name, email, phone, company } = vault.byId('users', req.user.id);
-  res.render('book', { workshop, form: { name, email, phone, company }, title: `Book: ${workshop.title}` });
+  const form = { attendee_name: name, attendee_email: email, attendee_phone: phone, attendee_company: company };
+  res.render('book', { workshop, form, title: `Book: ${workshop.title}` });
 });
+
+function readAttendee(body) {
+  const attendee = {
+    attendee_name: (body.attendee_name || '').trim(),
+    attendee_email: (body.attendee_email || '').trim().toLowerCase(),
+    attendee_phone: body.attendee_phone || '',
+    attendee_company: body.attendee_company || '',
+    attendee_notes: body.attendee_notes || '',
+  };
+  if (!attendee.attendee_name || !attendee.attendee_email) return { problem: 'The attendee name and email are required.' };
+  if (!accounts.isEmail(attendee.attendee_email)) return { problem: 'Please enter a valid attendee email address.' };
+  return { attendee };
+}
 
 // Step 2 — reserve the seat, then move to payment
 app.post('/book/:workshopId', requirePermission('booking:own'), (req, res) => {
@@ -311,24 +321,14 @@ app.post('/book/:workshopId', requirePermission('booking:own'), (req, res) => {
     return res.redirect('/workshops');
   }
 
-  const { attendee_name, attendee_email, attendee_phone, attendee_company, attendee_notes } = req.body;
-  if (!attendee_name || !attendee_email) {
-    req.flash('error', 'The attendee name and email are required.');
-    return res.redirect(`/book/${workshop.id}`);
-  }
-  if (!accounts.isEmail(attendee_email.trim())) {
-    req.flash('error', 'Please enter a valid attendee email address.');
+  const { attendee, problem } = readAttendee(req.body);
+  if (problem) {
+    req.flash('error', problem);
     return res.redirect(`/book/${workshop.id}`);
   }
 
   // FEATURE 6 — capacity enforcement, applied atomically at write time.
-  const result = bookings.reserveSeat(workshop.id, req.user.id, {
-    name: attendee_name.trim(),
-    email: attendee_email.trim().toLowerCase(),
-    phone: attendee_phone,
-    company: attendee_company,
-    notes: attendee_notes,
-  }, payments.activeName);
+  const result = bookings.reserveSeat(workshop.id, req.user.id, attendee, payments.activeName);
 
   if (!result.ok) {
     req.flash('error', result.reason);
@@ -417,7 +417,7 @@ app.post('/booking/:bookingId/checkout', requirePermission('booking:own'), ownBo
 // ============================================================================
 // These routes stand in for the hosted checkout page a real provider would
 // serve. They live behind the same redirect/verify contract as SSLCommerz.
-const sandboxSession = (key) => vault.get('sandbox_sessions', 'session_lookup = ?', vault.lookup(key));
+const sandboxSession = (key) => vault.get('sandbox_sessions', 'session_lookup = ?', vault.lookup('session_key', key));
 
 /** Sends the browser to the merchant URL given at checkout, with the gateway's fields added. */
 function returnToMerchant(res, merchantUrl, fields) {
@@ -682,6 +682,33 @@ app.get('/my-bookings', requirePermission('booking:own'), (req, res) => {
   res.render('my-bookings', { bookings: list, summary, title: 'Your bookings' });
 });
 
+function editableBooking(req, res, next) {
+  if (helpers.canEditAttendee(req.booking)) return next();
+  req.flash('error', 'The attendee can no longer be changed on that booking.');
+  return res.redirect('/my-bookings');
+}
+
+app.get('/booking/:bookingId/edit', requirePermission('booking:own'), ownBooking, editableBooking, (req, res) => {
+  res.render('booking-edit', { booking: req.booking, form: req.booking, title: 'Edit attendee' });
+});
+
+app.post('/booking/:bookingId/edit', requirePermission('booking:own'), ownBooking, editableBooking, async (req, res) => {
+  const { booking } = req;
+  const { attendee, problem } = readAttendee(req.body);
+  if (problem) {
+    req.flash('error', problem);
+    return res.render('booking-edit', { booking, form: req.body, title: 'Edit attendee' });
+  }
+  bookings.update(booking.id, attendee);
+  payments.logEvent(booking.id, 'booking.attendee_changed', 'Customer edited the attendee details');
+  // A new attendee of a paid seat still needs the joining instructions.
+  if (booking.payment_status === 'Paid' && attendee.attendee_email !== booking.attendee_email) {
+    await sendBookingConfirmation(bookings.byId(booking.id));
+  }
+  req.flash('success', 'Attendee details updated.');
+  res.redirect('/my-bookings');
+});
+
 app.post('/booking/:bookingId/release', requirePermission('booking:own'), ownBooking, async (req, res) => {
   const { booking } = req;
   if (booking.payment_status !== 'Pending') {
@@ -710,30 +737,16 @@ app.post('/booking/:bookingId/release', requirePermission('booking:own'), ownBoo
 // ============================================================================
 // ADMIN
 // ============================================================================
-// Private fields are ciphertext in the database, so SQL narrows by the readable
-// columns and the text search runs on the decrypted rows.
 function adminBookings(filters) {
   const people = new Map(vault.all('users').map((u) => [u.id, u]));
-  const workshops = new Map(db.prepare('SELECT * FROM workshops').all().map((w) => [w.id, w]));
-  const conditions = ['1 = 1'];
-  const params = [];
-  if (filters.workshop_id) {
-    conditions.push('workshop_id = ?');
-    params.push(filters.workshop_id);
-  }
-  if (filters.status) {
-    conditions.push('payment_status = ?');
-    params.push(filters.status);
-  }
-
   const needle = filters.q.toLowerCase();
-  return vault
-    .all('bookings', `${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC`, ...params)
+  return bookings.all()
     .map((b) => {
-      const { title, workshop_date, capacity } = workshops.get(b.workshop_id);
       const person = people.get(b.user_id);
-      return { ...b, title, workshop_date, capacity, user_name: person?.name || 'Unknown', user_email: person?.email || '', user_phone: person?.phone || '' };
+      return { ...b, user_name: person?.name || 'Unknown', user_email: person?.email || '', user_phone: person?.phone || '' };
     })
+    .filter((b) => !filters.workshop_id || b.workshop_id === Number(filters.workshop_id))
+    .filter((b) => !filters.status || b.payment_status === filters.status)
     .filter((b) => !filters.date || b.workshop_date === filters.date)
     .filter((b) => !filters.from || b.workshop_date >= filters.from)
     .filter((b) => !filters.to || b.workshop_date <= filters.to)
@@ -780,22 +793,24 @@ app.get('/admin/dashboard', requirePermission('booking:manage'), (req, res) => {
 
   const eois = adminEnquiries();
 
+  const everyBooking = bookings.all();
+  const count = (...statuses) => everyBooking.filter((b) => statuses.includes(b.payment_status)).length;
   const stats = {
-    totalBookings: db.prepare('SELECT COUNT(*) AS c FROM bookings').get().c,
-    paidBookings: db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE payment_status = 'Paid'").get().c,
-    pendingBookings: db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE payment_status = 'Pending'").get().c,
-    failedBookings: db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE payment_status IN ('Failed','Cancelled','Expired')").get().c,
-    revenue: vault.all('bookings', "payment_status = 'Paid'").reduce((sum, b) => sum + Number(b.amount || 0), 0),
-    eoiCount: db.prepare('SELECT COUNT(*) AS c FROM eoi_submissions').get().c,
-    newEoi: db.prepare("SELECT COUNT(*) AS c FROM eoi_submissions WHERE status = 'New'").get().c,
+    totalBookings: everyBooking.length,
+    paidBookings: count('Paid'),
+    pendingBookings: count('Pending'),
+    failedBookings: count('Failed', 'Cancelled', 'Expired'),
+    revenue: everyBooking.reduce((sum, b) => sum + (b.payment_status === 'Paid' ? Number(b.amount) : 0), 0),
+    eoiCount: eois.length,
+    newEoi: eois.filter((e) => e.status === 'New').length,
     users: db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'user'").get().c,
-    activeWorkshops: db.prepare("SELECT COUNT(*) AS c FROM workshops WHERE status = 'active'").get().c,
+    activeWorkshops: workshops.filter((w) => w.status === 'active').length,
   };
 
   // Conversion: paid bookings as a share of every booking ever started.
   stats.conversion = stats.totalBookings ? Math.round((stats.paidBookings / stats.totalBookings) * 100) : 0;
 
-  const workshopDates = db.prepare('SELECT DISTINCT workshop_date FROM workshops ORDER BY workshop_date').all().map((r) => r.workshop_date);
+  const workshopDates = [...new Set(workshops.map((w) => w.workshop_date))];
 
   res.render('admin-dashboard', {
     bookings: list,
@@ -959,14 +974,7 @@ app.post('/admin/workshops/new', requirePermission('workshop:manage'), (req, res
     return res.render('admin-workshop-form', { workshop: { ...data, id: null }, title: 'New workshop' });
   }
 
-  db.prepare(
-    `INSERT INTO workshops (title, description, workshop_date, capacity, price, location, instructor, start_time, end_time, level, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`
-  ).run(
-    data.title, data.description, data.workshop_date, data.capacity, data.price,
-    data.location, data.instructor, data.start_time, data.end_time, data.level
-  );
-
+  vault.insert('workshops', { ...data, status: 'active' });
   req.flash('success', `"${data.title}" has been published.`);
   res.redirect('/admin/dashboard?tab=workshops');
 });
@@ -996,15 +1004,7 @@ app.post('/admin/workshops/:id/edit', requirePermission('workshop:manage'), (req
     return res.redirect(`/admin/workshops/${workshop.id}/edit`);
   }
 
-  db.prepare(
-    `UPDATE workshops SET title = ?, description = ?, workshop_date = ?, capacity = ?, price = ?,
-            location = ?, instructor = ?, start_time = ?, end_time = ?, level = ?
-      WHERE id = ?`
-  ).run(
-    data.title, data.description, data.workshop_date, data.capacity, data.price,
-    data.location, data.instructor, data.start_time, data.end_time, data.level, workshop.id
-  );
-
+  vault.update('workshops', workshop.id, data);
   req.flash('success', `"${data.title}" updated.`);
   res.redirect('/admin/dashboard?tab=workshops');
 });
@@ -1013,7 +1013,7 @@ app.post('/admin/workshops/:id/cancel', requirePermission('workshop:manage'), as
   const workshop = bookings.getWorkshop(req.params.id);
   if (!workshop) return res.redirect('/admin/dashboard?tab=workshops');
 
-  db.prepare("UPDATE workshops SET status = 'cancelled' WHERE id = ?").run(workshop.id);
+  vault.update('workshops', workshop.id, { status: 'cancelled' });
 
   // Everyone holding a seat needs to be told, not just quietly dropped.
   const affected = bookings.holding(workshop.id);
@@ -1027,7 +1027,7 @@ app.post('/admin/workshops/:id/cancel', requirePermission('workshop:manage'), as
 });
 
 app.post('/admin/workshops/:id/reactivate', requirePermission('workshop:manage'), (req, res) => {
-  db.prepare("UPDATE workshops SET status = 'active' WHERE id = ?").run(req.params.id);
+  vault.update('workshops', req.params.id, { status: 'active' });
   req.flash('success', 'Workshop re-activated and back on the public listing.');
   res.redirect('/admin/dashboard?tab=workshops');
 });

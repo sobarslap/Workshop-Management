@@ -65,7 +65,7 @@ async function verify({ booking, payload }) {
   const valId = payload.val_id;
   if (!valId) return { ok: false, reason: 'No val_id was returned by the gateway.', raw: null };
 
-  const session = vault.get('sandbox_sessions', 'val_lookup = ?', vault.lookup(valId));
+  const session = vault.get('sandbox_sessions', 'val_lookup = ?', vault.lookup('val_id', valId));
   if (!session) return { ok: false, reason: 'Transaction could not be found at the gateway.', raw: null };
 
   if (session.status !== 'VALID') {
@@ -104,7 +104,7 @@ async function verify({ booking, payload }) {
 
 /** Refunds are instant here — the session is simply flagged. */
 async function refund({ booking }) {
-  const session = vault.get('sandbox_sessions', "tran_lookup = ? AND status = 'VALID'", vault.lookup(booking.tran_id));
+  const session = vault.all('sandbox_sessions', 'tran_lookup = ?', vault.lookup('tran_id', booking.tran_id)).find((s) => s.status === 'VALID');
   if (!session) return { ok: false, reason: 'No completed payment was found at the gateway.' };
   vault.update('sandbox_sessions', session.id, { status: 'REFUNDED' });
   return { ok: true, refundId: `SBX-RF-${helpers.generateToken(6).toUpperCase()}` };

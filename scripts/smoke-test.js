@@ -173,7 +173,7 @@ async function run() {
 
     // ================= FEATURE 1 + 2: EOI =================
     section('Feature 1 & 2 — Expression of interest + acknowledgment');
-    const workshop = db.prepare("SELECT * FROM workshops WHERE status = 'active' ORDER BY id LIMIT 1").get();
+    const workshop = vault.all('workshops')[0];
 
     const eoiRes = await guest('/eoi', {
       method: 'POST',
@@ -329,7 +329,7 @@ async function run() {
     const gatewayPage = await user(`/sandbox-gateway/${sessionKey}`);
     check('Hosted checkout page renders', gatewayPage.status === 200 && gatewayPage.text.includes('Sandbox Gateway'));
 
-    const sessionRow = vault.get('sandbox_sessions', 'session_lookup = ?', vault.lookup(sessionKey));
+    const sessionRow = vault.get('sandbox_sessions', 'session_lookup = ?', vault.lookup('session_key', sessionKey));
     check('Gateway session recorded', Boolean(sessionRow) && sessionRow.status === 'CREATED');
     check('Gateway session amount matches the booking',
       sessionRow && Number(sessionRow.amount) === Number(booking.amount));
@@ -346,7 +346,7 @@ async function run() {
     check('Bank transaction id stored', Boolean(paidBooking.bank_tran_id));
     check('Payment method stored', paidBooking.card_type === 'bKash');
 
-    const events = vault.all('payment_events', 'booking_id = ?', booking.id);
+    const events = payments.eventsFor(booking.id);
     check('Payment audit trail written', events.length >= 3, `${events.length} events`);
     check('Audit trail contains a paid event', events.some((e) => e.event === 'payment.paid'));
     check('Gateway response archived with the event', events.some((e) => e.event === 'payment.paid' && e.payload.includes('VALID')));
@@ -365,12 +365,12 @@ async function run() {
     );
     check('Forged callback does not reveal the private booking link', !forged.location.includes('t='), `→ ${forged.location}`);
     check('Forged callback on a paid booking does not corrupt it',
-      db.prepare('SELECT payment_status FROM bookings WHERE id = ?').get(booking.id).payment_status === 'Paid');
+      vault.byId('bookings', booking.id).payment_status === 'Paid');
 
     // A brand-new booking hit with a forged success callback must NOT become paid.
     const victimClient = makeClient();
     await register(victimClient, { name: 'Victim User', email: 'victim@acme.test' });
-    const otherWorkshop = db.prepare("SELECT * FROM workshops WHERE status = 'active' AND id <> ? LIMIT 1").get(workshop.id);
+    const otherWorkshop = vault.all('workshops').find((w) => w.id !== workshop.id);
     await victimClient(`/book/${otherWorkshop.id}`, {
       method: 'POST',
       body: { attendee_name: 'Victim User', attendee_email: 'victim@acme.test' },
@@ -413,17 +413,32 @@ async function run() {
     ]);
     payments.verify = verify;
     check('Redirect and notification together record one payment',
-      vault.all('payment_events', "booking_id = ? AND event = 'payment.paid'", pair.id).length === 1 &&
+      payments.eventsFor(pair.id).filter((e) => e.event === 'payment.paid').length === 1 &&
         vault.byId('bookings', pair.id).payment_status === 'Paid');
+
+    const newAttendee = { method: 'POST', body: { attendee_name: 'New Person', attendee_email: 'new.person@acme.test', attendee_notes: 'Halal' } };
+    const editForm = await pairClient(`/booking/${pair.id}/edit`);
+    check('The attendee form shows the current details', editForm.text.includes('Pair Tester'));
+    const badEdit = await pairClient(`/booking/${pair.id}/edit`, { method: 'POST', body: { attendee_name: 'X', attendee_email: 'nonsense' } });
+    check('An invalid attendee email is refused', badEdit.text.includes('valid attendee email') && bookingBy('pair@acme.test')?.id === pair.id);
+    const attendeeSaved = await pairClient(`/booking/${pair.id}/edit`, newAttendee);
+    const editedBooking = vault.byId('bookings', pair.id);
+    check('A customer can change the attendee on their booking',
+      attendeeSaved.text.includes('New Person') && editedBooking.attendee_notes === 'Halal' && editedBooking.payment_status === 'Paid');
+    await victimClient(`/booking/${pair.id}/edit`, { method: 'POST', body: { attendee_name: 'Thief', attendee_email: 'thief@acme.test' } });
+    check("Another customer cannot change it", vault.byId('bookings', pair.id).attendee_name === 'New Person');
     vault.update('bookings', pair.id, { payment_status: 'Refunded' });
+    await pairClient(`/booking/${pair.id}/edit`, { method: 'POST', body: { attendee_name: 'Too Late', attendee_email: 'late@acme.test' } });
+    check('A refunded booking can no longer be edited', vault.byId('bookings', pair.id).attendee_name === 'New Person');
+
     for (const outcome of ['success', 'cancel']) {
       await pairClient(paidReturn.location.replace('/payment/success', `/payment/${outcome}`), { follow: false });
       check(`Replaying an old ${outcome} link does not change a refund`, vault.byId('bookings', pair.id).payment_status === 'Refunded');
     }
 
-    const pastId = Number(db.prepare("INSERT INTO workshops (title, description, workshop_date, capacity, price) VALUES ('Past', 'x', '2020-01-01', 5, 100)").run().lastInsertRowid);
+    const pastId = vault.insert('workshops', { title: 'Past', workshop_date: '2020-01-01', capacity: 5, price: 100, status: 'active' });
     await pairClient(`/book/${pastId}`, pairForm);
-    check('A workshop in the past cannot be booked', !vault.all('bookings', 'workshop_id = ?', pastId).length);
+    check('A workshop in the past cannot be booked', !vault.all('bookings').some((b) => b.workshop_id === pastId));
     db.prepare('DELETE FROM workshops WHERE id = ?').run(pastId);
 
     // ================= PAYMENT: DECLINE + CANCEL =================
@@ -440,7 +455,7 @@ async function run() {
     const declined = await declineClient(`/sandbox-gateway/${declineKey}`, { method: 'POST', body: { action: 'fail' } });
     check('Declined payment shows a failure page', declined.text.includes('did not go through'));
     check('Declined booking marked Failed',
-      db.prepare('SELECT payment_status FROM bookings WHERE id = ?').get(declineBooking.id).payment_status === 'Failed');
+      vault.byId('bookings', declineBooking.id).payment_status === 'Failed');
 
     const retry = await declineClient(`/booking/${declineBooking.id}/checkout`, { method: 'POST', follow: false });
     check('Failed payment can be retried', retry.status === 302 && retry.location.includes('/sandbox-gateway/'));
@@ -451,17 +466,14 @@ async function run() {
     const cancelled = await declineClient(`/sandbox-gateway/${cancelKey}`, { method: 'POST', body: { action: 'cancel' } });
     check('Cancelled payment shows a cancellation page', cancelled.text.includes('cancelled'));
     check('Cancelled booking marked Cancelled',
-      db.prepare('SELECT payment_status FROM bookings WHERE id = ?').get(declineBooking.id).payment_status === 'Cancelled');
+      vault.byId('bookings', declineBooking.id).payment_status === 'Cancelled');
 
     // ================= FEATURE 6: CAPACITY =================
     section('Feature 6 — Capacity enforcement');
-    const tiny = db
-      .prepare(
-        `INSERT INTO workshops (title, description, workshop_date, capacity, price, status)
-         VALUES ('Capacity Test', 'Two seats only.', date('now', '+40 days'), 2, 100, 'active')`
-      )
-      .run();
-    const tinyId = Number(tiny.lastInsertRowid);
+    const inDays = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+    const statusCount = (workshopId, ...statuses) =>
+      vault.all('bookings').filter((b) => b.workshop_id === workshopId && statuses.includes(b.payment_status)).length;
+    const tinyId = vault.insert('workshops', { title: 'Capacity Test', workshop_date: inDays(40), capacity: 2, price: 100, status: 'active' });
 
     const seatTakers = [];
     for (let i = 1; i <= 3; i++) {
@@ -489,22 +501,14 @@ async function run() {
     check('Third booking blocked once capacity is reached',
       third.text.includes('filled up') || third.text.includes('fully booked'));
 
-    const heldSeats = db
-      .prepare("SELECT COUNT(*) AS c FROM bookings WHERE workshop_id = ? AND payment_status IN ('Pending','Paid')")
-      .get(tinyId).c;
+    const heldSeats = statusCount(tinyId, 'Pending', 'Paid');
     check('Never oversold beyond capacity', heldSeats === 2, `${heldSeats} seats held on a 2-seat workshop`);
 
     const listing = await guest('/workshops');
     check('Full workshop shows as fully booked on the listing', listing.text.includes('Fully booked'));
 
     // Concurrency: five simultaneous attempts on one remaining seat.
-    const raceWorkshop = db
-      .prepare(
-        `INSERT INTO workshops (title, description, workshop_date, capacity, price, status)
-         VALUES ('Race Test', 'One seat.', date('now', '+41 days'), 1, 100, 'active')`
-      )
-      .run();
-    const raceId = Number(raceWorkshop.lastInsertRowid);
+    const raceId = vault.insert('workshops', { title: 'Race Test', workshop_date: inDays(41), capacity: 1, price: 100, status: 'active' });
 
     const racers = [];
     for (let i = 1; i <= 5; i++) {
@@ -520,19 +524,15 @@ async function run() {
         }).catch(() => null)
       )
     );
-    const raceSeats = db
-      .prepare("SELECT COUNT(*) AS c FROM bookings WHERE workshop_id = ? AND payment_status IN ('Pending','Paid')")
-      .get(raceId).c;
+    const raceSeats = statusCount(raceId, 'Pending', 'Paid');
     check('Concurrent race for the last seat yields exactly one winner', raceSeats === 1, `${raceSeats} winners`);
 
     // ---- Seat hold expiry ----
-    for (const b of vault.all('bookings', "workshop_id = ? AND payment_status = 'Pending'", tinyId)) {
+    for (const b of vault.all('bookings').filter((row) => row.workshop_id === tinyId && row.payment_status === 'Pending')) {
       vault.update('bookings', b.id, { created_at: new Date(Date.now() - 120 * 60000).toISOString() });
     }
     await guest('/workshops');
-    const afterExpiry = db
-      .prepare("SELECT COUNT(*) AS c FROM bookings WHERE workshop_id = ? AND payment_status = 'Expired'")
-      .get(tinyId).c;
+    const afterExpiry = statusCount(tinyId, 'Expired');
     check('Stale unpaid holds expire and release their seats', afterExpiry > 0, `${afterExpiry} expired`);
 
     // ================= MY BOOKINGS =================
@@ -654,7 +654,7 @@ async function run() {
 
     const eoiStatus = await admin(`/admin/eoi/${eoiRow.id}/status`, { method: 'POST', body: { status: 'Contacted' } });
     check('EOI status can be updated',
-      db.prepare('SELECT status FROM eoi_submissions WHERE id = ?').get(eoiRow.id).status === 'Contacted');
+      vault.byId('eoi_submissions', eoiRow.id).status === 'Contacted');
 
     const eoiCsv = await admin('/admin/eoi.csv');
     check('Enquiries CSV exports', eoiCsv.status === 200 && eoiCsv.text.includes('Name'));
@@ -683,7 +683,7 @@ async function run() {
     });
     check('Workshop created', created.text.includes('has been published'));
 
-    const createdRow = db.prepare('SELECT * FROM workshops WHERE title = ?').get('Smoke Test Workshop');
+    const createdRow = vault.all('workshops').find((w) => w.title === 'Smoke Test Workshop');
     check('New workshop stored with all fields',
       Boolean(createdRow) && createdRow.capacity === 12 && createdRow.instructor === 'Test Instructor');
 
@@ -713,7 +713,7 @@ async function run() {
       },
     });
     check('Workshop edited', edited.text.includes('updated'));
-    const editedRow = db.prepare('SELECT * FROM workshops WHERE id = ?').get(createdRow.id);
+    const editedRow = vault.byId('workshops', createdRow.id);
     check('Edits persisted', editedRow.title.includes('Edited') && editedRow.capacity === 15);
 
     const shrink = await admin(`/admin/workshops/${tinyId}/edit`, {
@@ -728,24 +728,24 @@ async function run() {
     const cancelledWorkshop = await admin(`/admin/workshops/${createdRow.id}/cancel`, { method: 'POST' });
     check('Workshop cancelled', cancelledWorkshop.text.includes('cancelled'));
     check('Cancelled workshop status updated',
-      db.prepare('SELECT status FROM workshops WHERE id = ?').get(createdRow.id).status === 'cancelled');
+      vault.byId('workshops', createdRow.id).status === 'cancelled');
 
     const publicList = await guest('/workshops');
     check('Cancelled workshop hidden from the public listing', !publicList.text.includes('Smoke Test Workshop'));
 
     await admin(`/admin/workshops/${createdRow.id}/reactivate`, { method: 'POST' });
     check('Workshop re-activated',
-      db.prepare('SELECT status FROM workshops WHERE id = ?').get(createdRow.id).status === 'active');
+      vault.byId('workshops', createdRow.id).status === 'active');
 
     // ---- Admin status override + refund ----
     const override = await admin(`/admin/bookings/${booking.id}/status`, { method: 'POST', body: { payment_status: 'Pending' } });
     check('Admin can override a payment status',
-      db.prepare('SELECT payment_status FROM bookings WHERE id = ?').get(booking.id).payment_status === 'Pending');
+      vault.byId('bookings', booking.id).payment_status === 'Pending');
     await admin(`/admin/bookings/${booking.id}/status`, { method: 'POST', body: { payment_status: 'Paid' } });
 
     const refunded = await admin(`/admin/bookings/${booking.id}/refund`, { method: 'POST' });
     check('Admin can refund a paid booking',
-      db.prepare('SELECT payment_status FROM bookings WHERE id = ?').get(booking.id).payment_status === 'Refunded');
+      vault.byId('bookings', booking.id).payment_status === 'Refunded');
 
     const badStatus = await admin(`/admin/bookings/${booking.id}/status`, { method: 'POST', body: { payment_status: 'Nonsense' } });
     check('Invalid status value rejected', badStatus.text.includes('not a valid payment status'));
@@ -766,7 +766,7 @@ async function run() {
     check('Customer cannot moderate reviews', (await user(`/admin/reviews/${review.id}/toggle`, { method: 'POST' })).status === 403);
 
     await user('/eoi', { method: 'POST', body: { name: 'Rafiq', email: 'buyer@acme.test', workshop_id: workshop.id, message: 'First wording' } });
-    const enquiry = vault.all('eoi_submissions', 'user_id = ?', dbUser.id)[0];
+    const enquiry = vault.all('eoi_submissions').find((e) => e.user_id === dbUser.id);
     const editEnquiry = await user(`/my-enquiries/${enquiry.id}/edit`, { method: 'POST', body: { workshop_id: workshop.id, message: 'Second wording' } });
     check('Customer can edit their enquiry', editEnquiry.text.includes('Second wording') && !editEnquiry.text.includes('First wording'));
     await nosey(`/my-enquiries/${enquiry.id}/edit`, { method: 'POST', body: { workshop_id: workshop.id, message: 'Hijacked' } });
@@ -810,11 +810,19 @@ async function run() {
 
     // ================= ENCRYPTION =================
     section('Encrypted storage');
-    const PRIVATE = ['Rafiq', 'Nadia', 'acme.test', '01722222222', 'Acme', 'Vegetarian', 'giraffe', 'Second wording', booking.tran_id, 'bKash', user.secret, admin.secret];
+    const PRIVATE = ['Rafiq', 'Nadia', 'acme.test', '01722222222', 'Acme', 'Vegetarian', 'giraffe', 'Second wording', booking.tran_id, 'bKash', user.secret, admin.secret,
+      'Paid', 'Pending', 'Refunded', 'payment.paid', 'Leadership', 'Gulshan'];
     const dump = () => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
       .map(({ name }) => JSON.stringify(db.prepare(`SELECT * FROM ${name}`).all())).join('\n');
     const found = PRIVATE.filter((text) => dump().includes(text));
     check('A full dump of every table shows no private text', found.length === 0, found.join(', '));
+    const READABLE = { bookings: ['id', 'user_lookup', 'workshop_lookup', 'tran_lookup', 'payment_lookup'], reviews: ['id', 'user_lookup', 'workshop_lookup'],
+      payment_events: ['id', 'booking_lookup'], workshops: ['id'], eoi_submissions: ['id', 'user_lookup'] };
+    for (const [table, allowed] of Object.entries(READABLE)) {
+      const extra = Object.keys(db.prepare(`SELECT * FROM ${table} LIMIT 1`).get()).filter((c) => ![...allowed, 'sealed', 'enc_version', 'mac_version', 'tag'].includes(c));
+      check(`${table}: no status, date or account number is readable`, !extra.length, extra.join(', '));
+    }
+    check('A lookup value does not match across field types', vault.lookup('user_id', 2) !== vault.lookup('workshop_id', 2));
     db.pragma('wal_checkpoint(TRUNCATE)');
     const files = ['', '-wal'].map((suffix) => (fs.existsSync(dbFile + suffix) ? fs.readFileSync(dbFile + suffix, 'latin1') : '')).join('');
     const inFile = PRIVATE.filter((text) => files.includes(text));
@@ -825,10 +833,10 @@ async function run() {
     const clean = await admin('/admin/security');
     check('All records pass the integrity check', clean.text.includes('passed the integrity check'));
     const original = db.prepare('SELECT * FROM bookings WHERE id = ?').get(victimBooking.id);
-    const restore = () => db.prepare('UPDATE bookings SET payment_status = ?, sealed = ? WHERE id = ?').run(original.payment_status, original.sealed, original.id);
-    db.prepare("UPDATE bookings SET payment_status = 'Paid' WHERE id = ?").run(original.id);
+    const restore = () => db.prepare('UPDATE bookings SET user_lookup = ?, sealed = ? WHERE id = ?').run(original.user_lookup, original.sealed, original.id);
+    db.prepare('UPDATE bookings SET user_lookup = (SELECT user_lookup FROM bookings WHERE id = ?) WHERE id = ?').run(booking.id, original.id);
     const tampered = await admin(`/admin/bookings/${original.id}`);
-    check('A booking edited to Paid in the database is rejected', tampered.status === 409);
+    check('A booking moved to another customer in the database is rejected', tampered.status === 409);
     check('The security page names the damaged row', (await admin('/admin/security')).text.includes(`bookings #${original.id}`));
     const blockedRotation = await admin('/admin/security/rotate', { method: 'POST' });
     check('Rotation refuses to re-sign a damaged row', blockedRotation.text.includes('Rotation stopped'));
@@ -839,6 +847,12 @@ async function run() {
     db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(dbUser.id);
     check('A role changed in the database gives no access', (await user('/admin/dashboard')).status === 409);
     db.prepare("UPDATE users SET role = 'user' WHERE id = ?").run(dbUser.id);
+    const prices = db.prepare('SELECT id, sealed FROM workshops ORDER BY id LIMIT 2').all();
+    const swapListing = db.prepare('UPDATE workshops SET sealed = ? WHERE id = ?');
+    swapListing.run(prices[1].sealed, prices[0].id);
+    check('A workshop changed in the database is rejected', (await guest(`/workshops/${prices[0].id}`)).status === 409);
+    check('...and leaves the catalogue working', (await guest('/workshops')).status === 200 && (await user('/my-bookings')).status === 200);
+    swapListing.run(prices[0].sealed, prices[0].id);
     check('Restored rows verify again', (await admin(`/admin/bookings/${original.id}`)).status === 200);
 
     // ================= ROTATION =================

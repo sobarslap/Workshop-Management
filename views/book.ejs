@@ -16,38 +16,7 @@
       <div>
         <div class="card card-lg">
           <form method="POST" action="/book/<%= workshop.id %>" class="stack" novalidate data-once><%- csrfField %>
-            <div class="grid-2">
-              <div class="field">
-                <label class="label" for="attendee_name">Attendee name <span class="req">*</span></label>
-                <input class="input" type="text" id="attendee_name" name="attendee_name" required
-                       value="<%= form.name || '' %>" placeholder="Ayesha Karim">
-              </div>
-              <div class="field">
-                <label class="label" for="attendee_email">Attendee email <span class="req">*</span></label>
-                <input class="input" type="email" id="attendee_email" name="attendee_email" required
-                       value="<%= form.email || '' %>" placeholder="ayesha@acme.com">
-                <p class="help">The confirmation and joining instructions go here.</p>
-              </div>
-            </div>
-
-            <div class="grid-2">
-              <div class="field">
-                <label class="label" for="attendee_phone">Phone <span class="label-hint">(optional)</span></label>
-                <input class="input" type="tel" id="attendee_phone" name="attendee_phone" value="<%= form.phone || '' %>">
-              </div>
-              <div class="field">
-                <label class="label" for="attendee_company">Company <span class="label-hint">(optional)</span></label>
-                <input class="input" type="text" id="attendee_company" name="attendee_company" value="<%= form.company || '' %>">
-              </div>
-            </div>
-
-            <div class="field">
-              <label class="label" for="attendee_notes">
-                Dietary or access requirements <span class="label-hint">(optional)</span>
-              </label>
-              <textarea class="textarea" id="attendee_notes" name="attendee_notes" style="min-height:80px"
-                        placeholder="Vegetarian lunch, wheelchair access, anything else we should arrange…"></textarea>
-            </div>
+            <%- include('partials/attendee-fields') %>
 
             <div class="field mb-0">
               <button type="submit" class="btn btn-primary btn-lg" data-busy="Reserving your seat…">

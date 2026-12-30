@@ -73,6 +73,7 @@
                   </td>
                   <td class="right">
                     <div class="row" style="justify-content:flex-end;gap:6px">
+                      <% if (canEditAttendee(b)) { %><a href="/booking/<%= b.id %>/edit" class="btn btn-ghost btn-sm">Edit</a><% } %>
                       <% if (b.payment_status === 'Paid') { %>
                         <a href="/booking/<%= b.id %>/confirmation" class="btn btn-secondary btn-sm">View</a>
                         <a href="/booking/<%= b.id %>/receipt" class="btn btn-ghost btn-sm">Receipt</a>

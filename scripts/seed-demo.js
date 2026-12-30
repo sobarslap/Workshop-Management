@@ -5,11 +5,11 @@
  *
  * Usage: npm run seed
  */
-const db = require('../db');
 const config = require('../config');
 const helpers = require('../helpers');
 const vault = require('../services/vault');
 const accounts = require('../services/accounts');
+const bookings = require('../services/bookings');
 
 const PEOPLE = [
   ['Rafiq Ahmed', 'rafiq@northwind.test', '01711000001', 'Northwind Logistics'],
@@ -45,7 +45,7 @@ async function run() {
     if (!existing) console.log(`  user   ${email}  (password: demo1234)`);
   }
 
-  const workshops = db.prepare("SELECT * FROM workshops WHERE status = 'active'").all();
+  const workshops = bookings.listActiveWorkshops();
   let bookingCount = 0;
   let reviewCount = 0;
 
@@ -53,7 +53,7 @@ async function run() {
     // Fill each workshop to a different degree so the seat meters vary.
     const target = Math.max(1, Math.floor(workshop.capacity * [0.9, 0.4, 0.25, 0.6, 1, 0.15][w % 6]));
     for (let i = 0; i < Math.min(target, PEOPLE.length); i++) {
-      if (vault.get('bookings', 'user_id = ? AND workshop_id = ?', userIds[i], workshop.id)) continue;
+      if (bookings.forUser(userIds[i]).some((b) => b.workshop_id === workshop.id)) continue;
       const [name, email, phone, company] = PEOPLE[i];
       const status = STATUSES[(w + i) % STATUSES.length];
       const paid = status === 'Paid';

@@ -1,0 +1,22 @@
+<%- include('partials/header') %>
+
+<div class="page">
+  <div class="container">
+    <div class="page-head">
+      <span class="eyebrow">Your bookings</span>
+      <h1>Edit attendee.</h1>
+      <p class="lead"><%= booking.title %>, <%= formatDate(booking.workshop_date) %>.</p>
+    </div>
+    <div class="card card-lg" style="max-width:640px">
+      <form method="POST" action="/booking/<%= booking.id %>/edit" class="stack"><%- csrfField %>
+        <%- include('partials/attendee-fields') %>
+        <div class="row">
+          <button type="submit" class="btn btn-primary">Save changes</button>
+          <a href="/my-bookings" class="btn btn-ghost">Cancel</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<%- include('partials/footer') %>

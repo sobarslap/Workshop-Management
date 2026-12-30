@@ -33,6 +33,7 @@ console.log(removed ? '\nDatabase cleared.\n' : '\nNothing to clear.\n');
 // Rebuilding immediately means the next `npm start` is instant and any schema
 // error surfaces here rather than on the first page load. The master key file is
 // kept: it is unrelated to the data, and other databases may depend on it.
+require('../services/bookings'); // adds the first workshops
 require('../services/accounts')
   .ensureAdmin()
   .then(() => console.log('Rebuilt with seed workshops and a new administrator account.\n'));

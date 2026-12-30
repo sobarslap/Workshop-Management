@@ -76,7 +76,7 @@ function logEvent(bookingId, event, detail, payload) {
   }
 }
 
-const eventsFor = (bookingId) => vault.all('payment_events', 'booking_id = ? ORDER BY id DESC', bookingId);
+const eventsFor = (bookingId) => vault.all('payment_events', 'booking_lookup = ? ORDER BY id DESC', vault.lookup('booking_id', bookingId));
 
 async function createSession(order) {
   return active.createSession(order);

@@ -25,7 +25,9 @@ Log in once as `admin@workshops.com` and scan the QR code, so the admin is ready
 1. In a second terminal run `npm run leak`.
 2. Point at `sealed` in `users` (RSA) and `bookings` (ECC), `password_hash` with
    its salt, and `wrapped_secret` in `crypto_keys`.
-3. Show the same customer in the browser at `/account`, decrypted.
+3. Point out that a booking row shows no status, date, amount, customer or
+   workshop. Workshop listings are ciphertext too.
+4. Show the same customer in the browser at `/account`, decrypted.
 
 **Code:** `services/vault.js`, functions `seal` and `open`
 
@@ -35,15 +37,16 @@ Log in once as `admin@workshops.com` and scan the QR code, so the admin is ready
 2. Send an enquiry, then edit it under **My enquiries**.
 3. Book a workshop, pay with the sandbox, and post a review on the workshop page.
    Edit the review.
+4. Under **My bookings**, choose **Edit** and change the attendee.
 
 ## 4. Tampering is caught
 
-1. In the second terminal run `npm run tamper`. It marks an unpaid booking as
-   paid directly in the database, as an attacker would.
-2. Open **Dashboard → Security**. The booking is listed as changed outside the
-   application, and its own page is refused.
+1. In the second terminal run `npm run tamper`. It swaps the encrypted contents
+   of two bookings directly in the database, as an attacker could.
+2. Open **Dashboard → Security**. Both bookings are listed as changed outside the
+   application, and their own pages are refused.
 3. Try to rotate the keys: the app refuses while a row is damaged.
-4. Run the undo command that the script printed. The check passes again.
+4. Run `npm run tamper` again to swap them back. The check passes again.
 
 **Code:** `services/vault.js`, function `tagInput`
 
@@ -84,13 +87,18 @@ it.
 covers every column, the table name and the row id, so a changed status or a
 ciphertext copied from another row also fails.
 
+**How do you count free seats if everything is encrypted?** Each booking stores an
+HMAC of its workshop number. The app selects by that value, decrypts the matches
+and counts the held seats.
+
 **How do you find a user when emails are encrypted?** RSA-OAEP gives a different
 result each time, so it cannot be searched. The app stores an HMAC of the email
 and searches for that.
 
 **Where does the randomness come from?** The operating system supplies one seed
 through `crypto.getRandomValues`. The generator in `crypto-core/random.js`
-produces everything after that. It is the only built-in cryptographic call.
+produces everything after that. It is the only built-in cryptographic call. It is
+not an encryption function, and software cannot replace it safely.
 
 **What if `keys/master.json` is lost?** The data is unreadable, by design. That
 is why it needs a backup kept away from the database.

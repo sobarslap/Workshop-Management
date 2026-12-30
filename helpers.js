@@ -111,6 +111,9 @@ function holdMinutesLeft(booking) {
   return Math.max(0, Math.ceil(config.seatHoldMinutes - elapsed));
 }
 
+/** A held or paid seat can change hands until the workshop has taken place. */
+const canEditAttendee = (b) => ['Pending', 'Paid'].includes(b.payment_status) && b.workshop_status === 'active' && !isPast(b.workshop_date);
+
 function maskEmail(email) {
   const [user, domain] = String(email || '').split('@');
   if (!domain) return email;
@@ -131,5 +134,6 @@ module.exports = {
   safeEqual,
   initials,
   holdMinutesLeft,
+  canEditAttendee,
   maskEmail,
 };

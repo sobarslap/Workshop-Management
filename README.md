@@ -55,11 +55,11 @@ app, such as Google Authenticator, and type the 6-digit code.
 | `npm run reset-2fa -- <email>` | Lets an account set up two-step login again |
 | `npm run rotate-master` | Replaces the master key (stop the server first) |
 | `npm run leak` | Prints the raw database, as a thief would see it |
-| `npm run tamper` | Edits a booking in the database to show that the app notices |
+| `npm run tamper` | Swaps two bookings in the database to show that the app notices |
 | `npm test` | Runs all three suites, no network needed |
 | `npm run test:crypto` | Algorithms against published test vectors (31 checks) |
 | `npm run test:gateways` | Gateway adapter tests (68 checks) |
-| `npm run smoke` | End-to-end journeys and attacks (169 checks) |
+| `npm run smoke` | End-to-end journeys and attacks (182 checks) |
 
 ---
 
@@ -96,11 +96,12 @@ seat-hold expiry.
 | Passwords hashed and salted | `services/passwords.js`: PBKDF2-HMAC-SHA256, 600,000 rounds, 16-byte salt |
 | Two-step authentication | `crypto-core/totp.js`, `services/accounts.js` |
 | Key generation, distribution, storage, rotation | `services/keys.js`, `/admin/security` |
-| Create, view and edit posts, all encrypted | Reviews and enquiries: `routes/account.js` (ECC) |
+| Create, view and edit posts, all encrypted | Reviews and enquiries: `routes/account.js`; workshop listings: `server.js` (ECC) |
+| Customers view and edit only their own bookings | `ownBooking` and `/booking/:id/edit` in `server.js` |
 | View and update profile, encrypted | `/account` |
 | MAC integrity check on stored data | HMAC-SHA256 tag on every row: `services/vault.js` |
 | Only asymmetric encryption | RSA and EC-ElGamal; there is no symmetric cipher in the project |
-| Two asymmetric algorithms for different parts | RSA: identities and key wrapping. ECC: bookings, payments, posts, sessions |
+| Two asymmetric algorithms for different parts | RSA: identities and key wrapping. ECC: workshops, bookings, payments, posts, sessions |
 | Role-based access control | `services/permissions.js` |
 | Secure sessions | `services/sessions.js` |
 | Algorithms written from scratch | `crypto-core/`; a test fails if a crypto library is imported |
@@ -110,21 +111,23 @@ seat-hold expiry.
 | Data | Protection |
 |---|---|
 | Names, emails, phones, companies, authenticator secrets | RSA-2048 with OAEP padding |
-| Bookings, payment details, enquiries, reviews, session details, admin log | EC-ElGamal on curve P-256 |
+| Workshops, bookings, payment details and status, enquiries, reviews, session details, failed logins, admin log | EC-ElGamal on curve P-256 |
 | Passwords | PBKDF2, one way |
 | Session and reset tokens | Only an HMAC of the token is stored |
 | Secret halves of the working keys | RSA, under the master key in `keys/master.json` |
 | Every row above | HMAC-SHA256 tag over all columns, the table name and the row id |
 
 The tag is checked before anything is decrypted. If someone edits the database
-directly, for example to mark a booking `Paid`, the app refuses that row and
+directly, for example to swap one booking's contents with another's, the app refuses that row and
 `/admin/security` lists it. To find an account by email, the app compares an
 HMAC of the address, so the address itself is never stored in readable form.
 
-Public catalogue data (workshop titles, dates, prices) is not encrypted because
-the site shows it to everyone, and it carries no tag either: a workshop price
-edited in the database is not detected. Row ids, dates and statuses stay readable so the
-database can count seats; the tag still protects them.
+Payment status, dates, amounts, and who booked which workshop are inside the
+ciphertext too. To find or count rows, the app stores an HMAC of the customer
+number and the workshop number, which means nothing without the secret key. Only
+row ids and these HMACs are readable in the booking, review, enquiry, payment and
+workshop tables. For accounts, the role, the active or suspended status and the
+login bookkeeping stay readable, but the tag covers them.
 
 ### Keys
 
@@ -153,12 +156,19 @@ database can count seats; the tag still protects them.
 - `crypto-core/` is coursework. It passes published test vectors but has had no
   independent review, and JavaScript BigInt arithmetic is not constant-time. A
   production system should use an audited library.
-- Random numbers come from an HMAC-DRBG written here, seeded once by the
-  operating system. JavaScript has no other safe source of randomness.
+- **One built-in cryptographic call remains:** `crypto.getRandomValues`, in
+  `crypto-core/random.js`. It encrypts nothing. It fetches unpredictable bytes
+  from the operating system to seed the random generator written here. A program
+  cannot create unpredictability by itself, and a homemade seed would make every
+  key guessable. All encryption, hashing, MAC and one-time-code algorithms are
+  written from scratch.
 - TLS (for example to the mail server or payment gateway, and in front of a
   deployed site) is handled by Node and the host, not by this code.
 - The tag detects changed rows. It does not detect a deleted row, or a row
-  replaced with its own older version.
+  replaced with its own older version. A damaged booking is left out of the seat
+  count until it is repaired.
+- Rows that share the same unreadable customer or workshop HMAC can be seen to
+  belong together, though not to whom.
 - Someone who holds both the database and the master key can read everything.
 - Emails leave the app readable. `MAIL_OUTBOX=true` also saves them as readable
   files, so it is off by default.
@@ -274,7 +284,7 @@ corporate-workshops/
 ├── routes/                     login, account, reviews, admin security
 ├── crypto-core/                SHA, HMAC, PBKDF2, RSA, ECC, TOTP from scratch
 ├── config.js                   environment configuration
-├── db.js                       schema and seed workshops
+├── db.js                       schema
 ├── sqlite.js                   driver adapter (better-sqlite3 → node:sqlite)
 ├── helpers.js                  formatting and token helpers
 ├── services/
@@ -284,7 +294,8 @@ corporate-workshops/
 │   ├── passwords.js            password hashing in a worker thread
 │   ├── permissions.js          roles
 │   ├── sessions.js             sessions and CSRF
-│   ├── bookings.js             capacity and booking queries
+│   ├── bookings.js             workshops, capacity and booking queries
+│   ├── first-workshops.js      catalogue of a new installation
 │   ├── payments.js             gateway facade
 │   ├── mailer.js               email templates
 │   └── gateways/               sandbox, SSLCommerz, bKash

@@ -6,11 +6,11 @@ const keys = require('./keys');
 const passwords = require('./passwords');
 const { randomBytes, randomHex, hmacSha256, totp } = require('../crypto-core');
 
-const cleanEmail = (email) => String(email || '').toLowerCase().trim();
+const cleanEmail = (email) => String(email || '').toLowerCase().trim().slice(0, 254); // the longest valid address
 const isEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 /** The stored email is ciphertext, so the account is found through the email's HMAC. */
-const findByEmail = (email) => vault.get('users', 'email_lookup = ?', vault.lookup(cleanEmail(email)));
+const findByEmail = (email) => vault.get('users', 'email_lookup = ?', vault.lookup('email', cleanEmail(email)));
 
 async function create({ name, email, phone, company, password, role = 'user' }) {
   return vault.insert('users', {
@@ -86,29 +86,27 @@ const consumeReset = (id) => vault.update('password_resets', id, { used_at: new 
 // ============================================================================
 // LOGIN THROTTLE (wrong passwords and wrong codes share one counter)
 // ============================================================================
+const attemptsFor = (email) => vault.get('login_attempts', 'email_lookup = ?', vault.lookup('email', cleanEmail(email)));
+
 function lockState(email) {
-  const key = vault.lookup(cleanEmail(email));
-  const record = db.prepare('SELECT * FROM login_attempts WHERE email_lookup = ?').get(key);
-  const until = record?.locked_until ? Date.parse(record.locked_until) : 0;
+  const until = Date.parse(attemptsFor(email)?.locked_until) || 0;
   if (until > Date.now()) return { locked: true, minutesLeft: Math.ceil((until - Date.now()) / 60000) };
   if (until) clearFailures(email);
   return { locked: false };
 }
 
 function recordFailure(email) {
-  const key = vault.lookup(cleanEmail(email));
-  const attempts = (db.prepare('SELECT attempts FROM login_attempts WHERE email_lookup = ?').get(key)?.attempts || 0) + 1;
+  const record = attemptsFor(email);
+  const attempts = (record?.attempts || 0) + 1;
   const locked = attempts >= config.auth.maxLoginAttempts;
-  const until = locked ? new Date(Date.now() + config.auth.lockoutMinutes * 60000).toISOString() : null;
-  db.prepare(
-    `INSERT INTO login_attempts (email_lookup, attempts, locked_until) VALUES (?, ?, ?)
-     ON CONFLICT(email_lookup) DO UPDATE SET attempts = excluded.attempts, locked_until = excluded.locked_until`
-  ).run(key, attempts, until);
+  const locked_until = locked ? new Date(Date.now() + config.auth.lockoutMinutes * 60000).toISOString() : null;
+  if (record) vault.update('login_attempts', record.id, { attempts, locked_until });
+  else vault.insert('login_attempts', { email: cleanEmail(email), attempts, locked_until });
   return { locked, remaining: config.auth.maxLoginAttempts - attempts };
 }
 
 function clearFailures(email) {
-  db.prepare('DELETE FROM login_attempts WHERE email_lookup = ?').run(vault.lookup(cleanEmail(email)));
+  vault.remove('login_attempts', 'email_lookup = ?', vault.lookup('email', cleanEmail(email)));
 }
 
 /** Administrator and security actions, stored encrypted. */

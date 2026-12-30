@@ -7,23 +7,20 @@ const vault = require('./vault');
 // A seat is held by any booking that is Pending or Paid. Pending bookings that
 // are never paid for release automatically after SEAT_HOLD_MINUTES, so an
 // abandoned checkout cannot block a seat forever.
-const HOLDING = "('Pending','Paid')";
+const holdsSeat = (b) => b.payment_status === 'Pending' || b.payment_status === 'Paid';
 const now = () => new Date().toISOString();
 
-const WORKSHOP_SELECT = `
-  SELECT w.*,
-         (SELECT COUNT(*) FROM bookings b
-           WHERE b.workshop_id = w.id AND b.payment_status IN ${HOLDING}) AS seats_taken,
-         (SELECT COUNT(*) FROM bookings b
-           WHERE b.workshop_id = w.id AND b.payment_status = 'Paid') AS paid_count,
-         (w.capacity - (SELECT COUNT(*) FROM bookings b
-           WHERE b.workshop_id = w.id AND b.payment_status IN ${HOLDING})) AS seats_remaining
-    FROM workshops w`;
+// The database cannot see a status, workshop or date, so rows are narrowed by
+// lookup and the rest is filtered here, after decryption.
+const forWorkshop = (id) => vault.all('bookings', 'workshop_lookup = ?', vault.lookup('workshop_id', id));
 
-/** Row by row, because each changed booking needs a new integrity tag. */
+if (!db.prepare('SELECT 1 FROM workshops').get()) {
+  require('./first-workshops').forEach((w) => vault.insert('workshops', { ...w, status: 'active' }));
+}
+
 function releaseExpiredHolds() {
   const cutoff = new Date(Date.now() - config.seatHoldMinutes * 60000).toISOString();
-  const expired = vault.all('bookings', "payment_status = 'Pending' AND created_at <= ?", cutoff);
+  const expired = vault.all('bookings').filter((b) => b.payment_status === 'Pending' && b.created_at <= cutoff);
   for (const booking of expired) {
     vault.update('bookings', booking.id, {
       payment_status: 'Expired',
@@ -34,35 +31,52 @@ function releaseExpiredHolds() {
   return expired.length;
 }
 
-const seatsTaken = (workshopId) =>
-  db.prepare(`SELECT COUNT(*) AS c FROM bookings WHERE workshop_id = ? AND payment_status IN ${HOLDING}`).get(workshopId).c;
+const seatsTaken = (workshopId) => forWorkshop(workshopId).filter(holdsSeat).length;
+
+function withSeats(workshop) {
+  const booked = forWorkshop(workshop.id);
+  const taken = booked.filter(holdsSeat).length;
+  return {
+    ...workshop,
+    seats_taken: taken,
+    paid_count: booked.filter((b) => b.payment_status === 'Paid').length,
+    seats_remaining: workshop.capacity - taken,
+  };
+}
+
+const listAllWorkshops = () =>
+  vault.all('workshops').map(withSeats).sort((a, b) => a.workshop_date.localeCompare(b.workshop_date));
 
 function listActiveWorkshops() {
   releaseExpiredHolds();
-  return db.prepare(`${WORKSHOP_SELECT} WHERE w.status = 'active' ORDER BY w.workshop_date`).all();
+  return listAllWorkshops().filter((w) => w.status === 'active');
 }
 
-const listAllWorkshops = () => db.prepare(`${WORKSHOP_SELECT} ORDER BY w.workshop_date`).all();
-const getWorkshop = (id) => db.prepare(`${WORKSHOP_SELECT} WHERE w.id = ?`).get(id);
-const relatedWorkshops = (id) =>
-  db.prepare(`${WORKSHOP_SELECT} WHERE w.status = 'active' AND w.id <> ? ORDER BY w.workshop_date LIMIT 3`).all(id);
+function getWorkshop(id) {
+  const workshop = vault.byId('workshops', id);
+  return workshop && withSeats(workshop);
+}
 
-const workshopTitles = () => new Map(db.prepare('SELECT id, title FROM workshops').all().map((w) => [w.id, w.title]));
+const relatedWorkshops = (id) => listAllWorkshops().filter((w) => w.status === 'active' && w.id !== id).slice(0, 3);
+const workshopTitles = () => new Map(vault.all('workshops').map((w) => [w.id, w.title]));
 
-/** Adds the workshop's public details to a decrypted booking. */
+/** Adds the workshop's details to a booking. A damaged workshop must not hide the bookings made for it. */
 function withWorkshop(booking) {
   if (!booking) return null;
-  const { id, status, price, created_at, ...workshop } = db.prepare('SELECT * FROM workshops WHERE id = ?').get(booking.workshop_id);
+  const found = vault.all('workshops', 'id = ?', booking.workshop_id)[0] || { title: 'Workshop unavailable', workshop_date: '', status: 'cancelled' };
+  const { id, status, price, created_at, ...workshop } = found;
   return { ...workshop, ...booking, workshop_status: status };
 }
 
 const byId = (id) => withWorkshop(vault.byId('bookings', id));
-const byTranId = (tranId) => (tranId ? withWorkshop(vault.get('bookings', 'tran_lookup = ?', vault.lookup(tranId))) : null);
-const byPaymentId = (paymentId) => (paymentId ? withWorkshop(vault.get('bookings', 'payment_lookup = ?', vault.lookup(paymentId))) : null);
-const forUser = (userId) => vault.all('bookings', 'user_id = ? ORDER BY created_at DESC, id DESC', userId).map(withWorkshop);
-const holding = (workshopId) => vault.all('bookings', `workshop_id = ? AND payment_status IN ${HOLDING}`, workshopId).map(withWorkshop);
-const activeFor = (userId, workshopId) =>
-  vault.get('bookings', `user_id = ? AND workshop_id = ? AND payment_status IN ${HOLDING}`, userId, workshopId);
+const byTranId = (tranId) => (tranId ? withWorkshop(vault.get('bookings', 'tran_lookup = ?', vault.lookup('tran_id', tranId))) : null);
+const byPaymentId = (paymentId) => (paymentId ? withWorkshop(vault.get('bookings', 'payment_lookup = ?', vault.lookup('payment_id', paymentId))) : null);
+const all = () => vault.all('bookings', '1 = 1 ORDER BY id DESC').map(withWorkshop);
+const forUser = (userId) => vault.all('bookings', 'user_lookup = ? ORDER BY id DESC', vault.lookup('user_id', userId)).map(withWorkshop);
+const holding = (workshopId) => forWorkshop(workshopId).filter(holdsSeat).map(withWorkshop);
+const activeFor = (userId, workshopId) => forWorkshop(workshopId).find((b) => b.user_id === userId && holdsSeat(b));
+/** Only someone who paid for a seat may review the workshop. */
+const hasPaid = (userId, workshopId) => forWorkshop(workshopId).some((b) => b.user_id === userId && b.payment_status === 'Paid');
 
 const update = (id, fields) => vault.update('bookings', id, { ...fields, updated_at: now() });
 
@@ -73,17 +87,16 @@ const update = (id, fields) => vault.update('bookings', id, { ...fields, updated
  */
 function reserveSeat(workshopId, userId, attendee, gateway) {
   return vault.transaction(() => {
-    const workshop = db.prepare("SELECT * FROM workshops WHERE id = ? AND status = 'active'").get(workshopId);
-    if (!workshop) return { ok: false, reason: 'That workshop is no longer available.' };
+    const workshop = vault.byId('workshops', workshopId);
+    if (workshop?.status !== 'active') return { ok: false, reason: 'That workshop is no longer available.' };
     const existing = activeFor(userId, workshopId); // a double click must not take two seats
     if (existing) return { ok: true, bookingId: existing.id, created: false };
     if (seatsTaken(workshopId) >= workshop.capacity) {
       return { ok: false, reason: 'Sorry — this workshop filled up while you were booking.' };
     }
     const bookingId = vault.insert('bookings', {
-      user_id: userId, workshop_id: workshop.id, payment_status: 'Pending',
-      attendee_name: attendee.name, attendee_email: attendee.email, attendee_phone: attendee.phone || '',
-      attendee_company: attendee.company || '', attendee_notes: attendee.notes || '',
+      user_id: userId, workshop_id: workshop.id, payment_status: 'Pending', attempts: 0,
+      ...attendee,
       amount: Number(workshop.price), currency: config.currency, gateway,
       tran_id: helpers.generateTranId(), public_token: helpers.generateToken(),
     });
@@ -93,5 +106,5 @@ function reserveSeat(workshopId, userId, attendee, gateway) {
 
 module.exports = {
   releaseExpiredHolds, workshopTitles, seatsTaken, listActiveWorkshops, listAllWorkshops, getWorkshop, relatedWorkshops,
-  byId, byTranId, byPaymentId, forUser, holding, activeFor, update, reserveSeat,
+  byId, byTranId, byPaymentId, all, forUser, holding, activeFor, hasPaid, update, reserveSeat,
 };

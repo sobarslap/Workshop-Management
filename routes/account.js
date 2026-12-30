@@ -1,6 +1,5 @@
 /** The logged-in customer's own profile, sessions, enquiries and reviews. */
 const express = require('express');
-const db = require('../db');
 const accounts = require('../services/accounts');
 const bookings = require('../services/bookings');
 const passwords = require('../services/passwords');
@@ -18,7 +17,7 @@ router.get('/account', requirePermission('profile:own'), (req, res) => {
     user,
     sessions: sessions.listFor(user.id).map((s) => ({ ...s, device: sessions.deviceName(s.user_agent) })),
     currentSessionId: req.session.id,
-    bookingCount: db.prepare('SELECT COUNT(*) AS c FROM bookings WHERE user_id = ?').get(user.id).c,
+    bookingCount: bookings.forUser(user.id).length,
     title: 'Your account',
   });
 });
@@ -71,13 +70,12 @@ router.post('/account/sessions/:id/revoke', requirePermission('profile:own'), (r
 });
 
 // ---------- Enquiries ----------
-const ownEnquiry = (req) => vault.get('eoi_submissions', 'id = ? AND user_id = ?', req.params.id, req.user.id);
+const enquiriesOf = (userId) => vault.all('eoi_submissions', 'user_lookup = ? ORDER BY id DESC', vault.lookup('user_id', userId));
+const ownEnquiry = (req) => enquiriesOf(req.user.id).find((e) => e.id === Number(req.params.id));
 
 router.get('/my-enquiries', requirePermission('enquiry:own'), (req, res) => {
   const titles = bookings.workshopTitles();
-  const enquiries = vault
-    .all('eoi_submissions', 'user_id = ? ORDER BY id DESC', req.user.id)
-    .map((e) => ({ ...e, workshop_title: titles.get(e.workshop_id) }));
+  const enquiries = enquiriesOf(req.user.id).map((e) => ({ ...e, workshop_title: titles.get(e.workshop_id) }));
   res.render('my-enquiries', { enquiries, title: 'Your enquiries' });
 });
 
@@ -88,14 +86,14 @@ router.get('/my-enquiries/:id/edit', requirePermission('enquiry:own'), (req, res
     return res.redirect('/my-enquiries');
   }
   res.render('enquiry-edit', {
-    enquiry, workshops: db.prepare("SELECT id, title FROM workshops WHERE status = 'active' OR id = ? ORDER BY workshop_date").all(enquiry.workshop_id),
+    enquiry, workshops: bookings.listAllWorkshops().filter((w) => w.status === 'active' || w.id === enquiry.workshop_id),
     title: 'Edit your enquiry',
   });
 });
 
 router.post('/my-enquiries/:id/edit', requirePermission('enquiry:own'), (req, res) => {
   const enquiry = ownEnquiry(req);
-  const workshop = db.prepare('SELECT id FROM workshops WHERE id = ?').get(req.body.workshop_id || 0);
+  const workshop = vault.byId('workshops', req.body.workshop_id);
   if (!enquiry || enquiry.status !== 'New' || !workshop) {
     req.flash('error', 'That enquiry could not be changed.');
     return res.redirect('/my-enquiries');
@@ -108,9 +106,7 @@ router.post('/my-enquiries/:id/edit', requirePermission('enquiry:own'), (req, re
 });
 
 // ---------- Reviews ----------
-/** Only someone who paid for a seat may review the workshop, once. */
-const hasPaid = (userId, workshopId) =>
-  vault.all('bookings', "user_id = ? AND workshop_id = ? AND payment_status = 'Paid'", userId, workshopId).length > 0;
+const reviewsOf = (workshopId) => vault.all('reviews', 'workshop_lookup = ? ORDER BY id DESC', vault.lookup('workshop_id', workshopId));
 
 router.post('/workshops/:id/review', requirePermission('review:own'), (req, res) => {
   const workshopId = Number(req.params.id);
@@ -123,19 +119,20 @@ router.post('/workshops/:id/review', requirePermission('review:own'), (req, res)
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) return back('error', 'Please choose a rating from 1 to 5.');
   if (!comment) return back('error', 'Please write a few words about the workshop.');
 
-  const existing = vault.get('reviews', 'user_id = ? AND workshop_id = ?', req.user.id, workshopId);
+  const existing = reviewsOf(workshopId).find((r) => r.user_id === req.user.id);
   if (existing) {
     vault.update('reviews', existing.id, { rating, comment, updated_at: now() });
     return back('success', 'Your review has been updated.');
   }
-  if (!hasPaid(req.user.id, workshopId)) return back('error', 'Only customers with a paid booking can review this workshop.');
+  if (!bookings.hasPaid(req.user.id, workshopId)) return back('error', 'Only customers with a paid booking can review this workshop.');
   vault.insert('reviews', { user_id: req.user.id, workshop_id: workshopId, status: 'visible', rating, comment });
   return back('success', 'Thank you. Your review has been posted.');
 });
 
 /** Everything the workshop page needs to show and edit reviews. */
 function reviewsFor(workshopId, user) {
-  const reviews = vault.all('reviews', "workshop_id = ? AND status = 'visible' ORDER BY id DESC", workshopId).map((r) => {
+  const everyReview = reviewsOf(workshopId);
+  const reviews = everyReview.filter((r) => r.status === 'visible').map((r) => {
     let author = 'Customer';
     try {
       author = vault.byId('users', r.user_id).name.split(' ')[0]; // first name only, in public
@@ -144,11 +141,11 @@ function reviewsFor(workshopId, user) {
     }
     return { ...r, author };
   });
-  const own = user ? vault.get('reviews', 'user_id = ? AND workshop_id = ?', user.id, workshopId) : null;
+  const own = user && everyReview.find((r) => r.user_id === user.id);
   return {
     reviews,
     ownReview: own,
-    canReview: Boolean(user && (own || hasPaid(user.id, workshopId))),
+    canReview: Boolean(user && (own || bookings.hasPaid(user.id, workshopId))),
     averageRating: reviews.length ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length : null,
   };
 }
