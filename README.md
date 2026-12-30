@@ -55,7 +55,7 @@ npm start
 | Codes are refused | Turn on automatic time on both the phone and the computer |
 | Port 3000 is in use | Copy `.env.example` to `.env` and change `PORT` and `BASE_URL` |
 | `No SQLite driver available` | Install Node.js 24 |
-| `npm install` stops with `EEXIST` in `npm-cache` | `npm install --cache ./.npm-cache` |
+| `npm install` stops with `EEXIST`, or `npm start` says `Cannot find module` | `npm ci --cache ./.npm-cache` reinstalls every package |
 
 ### Accounts
 
